@@ -12,3 +12,8 @@
 - 案内: [`docs/README.md`](docs/README.md)
 - 製品仕様: [`docs/specs/diff-singer-spec.md`](docs/specs/diff-singer-spec.md)
 - 実装設計: [`docs/design/diff-singer-design.md`](docs/design/diff-singer-design.md)
+
+## ライセンス
+
+- 本リポジトリのコード: [MIT License](LICENSE)
+- 同梱するサードパーティソフトウェア（ONNX Runtime Web ほか）: [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)（`plugin.wasm` の descriptor / `soraoto.archive` にも §24.3 に従い格納）

@@ -19,11 +19,30 @@
  },
  "third_party": [
   {
+   "name": "soraoto-plugin-sdk / soraoto-dsp",
+   "version": "0.1.0",
+   "copyright": "Copyright (c) 2026 puchinya",
+   "license": "MIT",
+   "url": "https://github.com/puchinya/soraoto_dsl",
+   "note": "Plugin ABI 1.0 SDK and DSP utilities linked into plugin.wasm.",
+   "source": "LICENSE"
+  },
+  {
    "name": "ONNX Runtime Web",
+   "version": "1.31.1",
    "copyright": "Copyright (c) Microsoft Corporation",
    "license": "MIT",
    "url": "https://github.com/microsoft/onnxruntime",
+   "note": "WebGPU ONNX inference runtime (ort.webgpu.bundle.min.mjs and ort-wasm-simd-threaded.asyncify.wasm) bundled under /renderer/.",
    "source": "licenses/onnxruntime-web.txt"
+  },
+  {
+   "name": "ONNX Runtime Third-Party Notices",
+   "version": "1.31.1",
+   "license": "LicenseRef-ONNX-Runtime-ThirdPartyNotices",
+   "url": "https://github.com/microsoft/onnxruntime/blob/v1.31.1/ThirdPartyNotices.txt",
+   "note": "Third-party libraries linked into ONNX Runtime WebAssembly (ort-wasm-simd-threaded.asyncify.wasm), including Eigen, Protobuf, Abseil, FlatBuffers, Emscripten, and others.",
+   "source": "licenses/onnxruntime-third-party-notices.txt"
   }
  ],
  "kinds": [
