@@ -3,6 +3,7 @@ import { deflateRawSync } from "node:zlib";
 import { buildPhraseSequence } from "./phonemizer/index.ts";
 import { katakanaToHiragana, phonemizeJapaneseSyllable } from "./phonemizer/ja.ts";
 import { buildBasePitchMidi, sampleParamFrames } from "./pipeline/curves.ts";
+import { legacySpeedupForSteps } from "./pipeline/synth.ts";
 import { defaultTokenDurations, resolveTiming } from "./pipeline/timing.ts";
 import { resampleAudio } from "./resample.ts";
 import { DeterministicRng, hashSeed } from "./rng.ts";
@@ -292,5 +293,85 @@ describe("curves, RNG, resampler, and WebGPU guard", () => {
   it("fails explicitly when WebGPU is unavailable (no CPU fallback)", async () => {
     // In Node test environment navigator.gpu is undefined.
     await expect(requireWebGpu()).rejects.toThrow(/requires WebGPU/i);
+  });
+
+  it("matches OpenUtau C-G-V glide onset, 8-frame padding, rest MIDI interpolation, mel_base, and legacy speedup", async () => {
+    const blob = makeZip([
+      {
+        path: "dsconfig.yaml",
+        body: [
+          "acoustic: acoustic.onnx",
+          "mel_base: 10",
+          "use_continuous_acceleration: false",
+          "use_shallow_diffusion: true",
+          "max_depth: 600",
+          "augmentation_args:",
+          "  random_pitch_shifting:",
+          "    range: [-12, 5]",
+        ].join("\n"),
+      },
+      { path: "acoustic.onnx", body: new Uint8Array([1]) },
+      { path: "dsvocoder/vocoder.yaml", body: "model: voc.onnx\nmel_base: e\n" },
+      { path: "dsvocoder/voc.onnx", body: new Uint8Array([1]) },
+      { path: "phonemes.txt", body: "SP\nAP\na\ni\nk\ny\n" },
+      {
+        path: "dsdict-ja.yaml",
+        body: [
+          "symbols:",
+          "  - { symbol: a, type: vowel }",
+          "  - { symbol: k, type: stop }",
+          "  - { symbol: y, type: glide }",
+          "entries:",
+          "  - { grapheme: きゃ, phonemes: [k, y, a] }",
+          "  - { grapheme: あ, phonemes: [a] }",
+        ].join("\n"),
+      },
+    ]);
+    const vb = await loadVoicebank(blob);
+    expect(vb.config.acousticMelBase).toBe("10");
+    expect(vb.config.vocoderMelBase).toBe("e");
+    expect(vb.config.useVariableDepth).toBe(true);
+    expect(vb.config.maxDepth).toBeCloseTo(0.6, 5);
+    expect(vb.config.keyShiftRange).toEqual([-12, 5]);
+
+    // C-G-V ("きゃ" = [k, y, a]): only "k" leads before note start; "y" + "a" stay inside the note.
+    const sr = 48000;
+    const notes: RenderNote[] = [
+      {
+        start: 0,
+        end: 19200,
+        pitch: 60,
+        velocity: 0.8,
+        lyric: { surface: "きゃ", reading: "きゃ", language: "ja-JP", index: 0, count: 1, word_after: true, phrase_start: true, phrase_end: false },
+        phonemes: [],
+        curves: [],
+      },
+      {
+        start: 28800, // 200 ms rest gap
+        end: 48000,
+        pitch: 67,
+        velocity: 0.8,
+        lyric: { surface: "あ", reading: "あ", language: "ja-JP", index: 0, count: 1, word_after: true, phrase_start: false, phrase_end: true },
+        phonemes: [],
+        curves: [],
+      },
+    ];
+    const seq = buildPhraseSequence(notes, sr, vb.config.frameHz, vb);
+    expect(seq.notePhonemes[0].phonemes).toEqual(["k", "y", "a"]);
+    expect(seq.notePhonemes[0].consonantCount).toBe(1); // "k" precedes, "y" + "a" start the note
+    expect(seq.wordDiv).toEqual(BigInt64Array.from([2n, 2n, 1n, 1n])); // [SP, k], [y, a], [SP], [a]
+
+    const res = resolveTiming(notes, seq, defaultTokenDurations(seq, 1.0), sr, vb.config.frameHz, 48000);
+    // OpenUtau headFrames = 8, tailFrames = 8
+    expect(res.tokenDurFrames[0]).toBe(8n);
+    expect(res.tokenDurFrames[res.tokenDurFrames.length - 1]).toBe(8n);
+    // Rest-group note_midi interpolation: [head(60), note0(60), rest(60), note1(67), tail(67)]
+    expect(Array.from(res.noteRest)).toEqual([1, 0, 1, 0, 1]);
+    expect(Array.from(res.noteMidi)).toEqual([60, 60, 60, 67, 67]);
+
+    // Legacy speedup divisor helper (1000 % speedup === 0)
+    expect(legacySpeedupForSteps(20)).toBe(50);
+    expect(legacySpeedupForSteps(30)).toBe(25); // floor(1000/30)=33 -> largest divisor of 1000 <= 33 is 25
+    expect(1000 % legacySpeedupForSteps(17)).toBe(0);
   });
 });

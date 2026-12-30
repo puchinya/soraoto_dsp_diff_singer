@@ -9,6 +9,9 @@ export interface VoicebankConfig {
   numMelBins: number;
   frameHz: number;
   maxDepth: number;
+  acousticMelBase: "e" | "10";
+  vocoderMelBase: "e" | "10";
+  keyShiftRange: [number, number];
   acousticPath: string;
   linguisticDurPath: string | null;
   linguisticPitchPath: string | null;
@@ -30,6 +33,7 @@ export interface VoicebankConfig {
   useVoicingEmbed: boolean;
   useTensionEmbed: boolean;
   useContinuousAcceleration: boolean;
+  useVariableDepth: boolean;
   predictEnergy: boolean;
   predictBreathiness: boolean;
   predictVoicing: boolean;
@@ -56,6 +60,7 @@ export interface LoadedVoicebank {
   /** Default/Japanese-preferred flat dictionary for convenience. */
   dictionary: Map<string, string[]>;
   vowels: Set<string>;
+  glides: Set<string>;
   speakerEmbeddings: Map<string, Float32Array>;
   moduleEmbeddings: ModuleEmbeddings;
   externalVocoder: { bytes: Uint8Array; sampleRate: number; hopSize: number; numMelBins: number } | null;
@@ -169,6 +174,7 @@ async function parseSingleDictionary(
   path: string,
   target: Map<string, string[]>,
   vowels: Set<string>,
+  glides: Set<string>,
 ): Promise<void> {
   if (!archive.has(path)) return;
   const text = await archive.readText(path);
@@ -181,6 +187,7 @@ async function parseSingleDictionary(
         const sym = asStr(obj.symbol);
         const type = asStr(obj.type);
         if (sym && (type === "vowel" || type === "liquid")) vowels.add(sym);
+        else if (sym && (type === "glide" || type === "semivowel")) glides.add(sym);
       }
     }
     const entries = parsed.entries;
@@ -262,7 +269,27 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   let sampleRate = asNum(rootCfg.sample_rate, 44100);
   let hopSize = asNum(rootCfg.hop_size, 512);
   let numMelBins = asNum(rootCfg.num_mel_bins, 128);
-  const maxDepth = asNum(rootCfg.max_depth, 1.0);
+  const useContinuousAcceleration = asBool(rootCfg.use_continuous_acceleration);
+  const useVariableDepth = asBool(rootCfg.use_variable_depth, asBool(rootCfg.use_shallow_diffusion));
+  const rawMaxDepth = asNum(rootCfg.max_depth, 1.0);
+  const maxDepth = useContinuousAcceleration
+    ? rawMaxDepth
+    : rawMaxDepth > 1.0
+      ? rawMaxDepth / 1000.0
+      : rawMaxDepth;
+  const parseMelBase = (v: YamlValue | undefined, fallback: "e" | "10"): "e" | "10" => {
+    const s = asStr(v) ?? (typeof v === "number" ? String(v) : null);
+    return s === "10" ? "10" : s === "e" ? "e" : fallback;
+  };
+  const acousticMelBase = parseMelBase(rootCfg.mel_base, "e");
+  let vocoderMelBase: "e" | "10" = acousticMelBase;
+  const augArgs = asObj(rootCfg.augmentation_args);
+  const rps = asObj(augArgs.random_pitch_shifting);
+  const rawRange = Array.isArray(rps.range) ? rps.range : null;
+  const keyShiftRange: [number, number] =
+    rawRange && rawRange.length >= 2 && typeof rawRange[0] === "number" && typeof rawRange[1] === "number"
+      ? [rawRange[0], rawRange[1]]
+      : [-5, 5];
 
   const acousticPath =
     resolveRelative(archive, rootDir, asStr(rootCfg.acoustic)) ??
@@ -319,6 +346,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
         sampleRate = asNum(vocCfg.sample_rate, sampleRate);
         hopSize = asNum(vocCfg.hop_size, hopSize);
         numMelBins = asNum(vocCfg.num_mel_bins, numMelBins);
+        vocoderMelBase = parseMelBase(vocCfg.mel_base, vocoderMelBase);
         const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
         vocoderPath = resolveRelative(archive, yamlDir, asStr(vocCfg.model));
       }
@@ -335,6 +363,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
       sampleRate = asNum(vocCfg.sample_rate, sampleRate);
       hopSize = asNum(vocCfg.hop_size, hopSize);
       numMelBins = asNum(vocCfg.num_mel_bins, numMelBins);
+      vocoderMelBase = parseMelBase(vocCfg.mel_base, vocoderMelBase);
       const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
       vocoderPath = resolveRelative(archive, yamlDir, asStr(vocCfg.model));
     }
@@ -352,12 +381,14 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
       let extSr = sampleRate;
       let extHop = hopSize;
       let extMel = numMelBins;
+      let extMelBase: "e" | "10" = acousticMelBase;
       let extModelPath: string | null = null;
       if (vocYamlPath) {
         const vocCfg = asObj(parseYaml(await vocZip.readText(vocYamlPath)));
         extSr = asNum(vocCfg.sample_rate, extSr);
         extHop = asNum(vocCfg.hop_size, extHop);
         extMel = asNum(vocCfg.num_mel_bins, extMel);
+        extMelBase = parseMelBase(vocCfg.mel_base, extMelBase);
         const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
         extModelPath = resolveRelative(vocZip, yamlDir, asStr(vocCfg.model));
       }
@@ -374,6 +405,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
       sampleRate = extSr;
       hopSize = extHop;
       numMelBins = extMel;
+      vocoderMelBase = extMelBase;
     } else {
       externalVocoder = {
         bytes: new Uint8Array(await vocoderBlob.arrayBuffer()),
@@ -421,6 +453,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
 
   const dictionariesByLang = new Map<string, Map<string, string[]>>();
   const vowels = new Set<string>(["a", "i", "u", "e", "o", "N", "A", "I", "U", "E", "O"]);
+  const glides = new Set<string>(["y", "w", "j"]);
 
   // Only parse ja + default dictionaries eagerly to keep load instant on 28-language voicebanks!
   for (const p of dictPaths) {
@@ -431,7 +464,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
       map = new Map<string, string[]>();
       dictionariesByLang.set(lang, map);
     }
-    await parseSingleDictionary(archive, p, map, vowels);
+    await parseSingleDictionary(archive, p, map, vowels, glides);
   }
   const dictionary = new Map<string, string[]>();
   for (const [k, v] of dictionariesByLang.get("default") ?? []) dictionary.set(k, v);
@@ -474,6 +507,9 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     numMelBins,
     frameHz: sampleRate / hopSize,
     maxDepth,
+    acousticMelBase,
+    vocoderMelBase,
+    keyShiftRange,
     acousticPath,
     linguisticDurPath,
     linguisticPitchPath,
@@ -494,7 +530,8 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     useBreathinessEmbed: asBool(rootCfg.use_breathiness_embed),
     useVoicingEmbed: asBool(rootCfg.use_voicing_embed),
     useTensionEmbed: asBool(rootCfg.use_tension_embed),
-    useContinuousAcceleration: asBool(rootCfg.use_continuous_acceleration),
+    useContinuousAcceleration,
+    useVariableDepth,
     predictEnergy: asBool(varCfg.predict_energy, asBool(rootCfg.use_energy_embed)),
     predictBreathiness: asBool(varCfg.predict_breathiness, asBool(rootCfg.use_breathiness_embed)),
     predictVoicing: asBool(varCfg.predict_voicing, asBool(rootCfg.use_voicing_embed)),
@@ -512,6 +549,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     dictionariesByLang,
     dictionary,
     vowels,
+    glides,
     speakerEmbeddings: moduleEmbeddings.acoustic,
     moduleEmbeddings,
     externalVocoder,

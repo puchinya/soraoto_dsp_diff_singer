@@ -79,10 +79,25 @@ export function buildPhraseSequence(
       const text = lyric?.reading?.trim() || lyric?.surface?.trim() || "a";
       phs = phonemizeJapaneseSyllable(text, prevVowel, vb.dictionary, vb.phonemeToId);
     }
+    // OpenUtau DiffSingerBasePhonemizer.ProcessWord:
+    // Nucleus vowel starts the note's timespan, except in Consonant-Glide-Vowel (e.g. k-y-a),
+    // where the glide phoneme is the first phoneme inside the note's timespan.
+    const isVowel = phs.map((p) => {
+      const bare = p.includes("/") ? p.split("/").at(-1)! : p;
+      return vb.vowels.has(p) || vb.vowels.has(bare);
+    });
+    const isGlide = phs.map((p) => {
+      const bare = p.includes("/") ? p.split("/").at(-1)! : p;
+      return vb.glides.has(p) || vb.glides.has(bare);
+    });
     let consonantCount = 0;
-    for (let k = 0; k < phs.length - 1; k++) {
-      const bare = phs[k].includes("/") ? phs[k].split("/").at(-1)! : phs[k];
-      if (!vb.vowels.has(bare)) consonantCount++;
+    const firstVowel = isVowel.indexOf(true);
+    if (firstVowel > 0) {
+      if (firstVowel >= 2 && isGlide[firstVowel - 1] && !isVowel[firstVowel - 2]) {
+        consonantCount = firstVowel - 1;
+      } else {
+        consonantCount = firstVowel;
+      }
     }
     const lastBare = phs.at(-1) ?? "a";
     const lastCore = lastBare.includes("/") ? lastBare.split("/").at(-1)! : lastBare;

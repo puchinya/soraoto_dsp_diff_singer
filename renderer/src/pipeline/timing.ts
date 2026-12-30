@@ -39,8 +39,9 @@ export interface ResolvedTiming {
 
 const DEFAULT_CONSONANT_SEC = 0.065;
 const MAX_LEAD_SEC = 9.5;
-const LEADING_PAD_SEC = 0.15;
-const TRAILING_PAD_SEC = 0.15;
+// OpenUtau DiffSingerUtils.headFrames / tailFrames = 8 frames (~93 ms at 44.1 kHz / hop 512).
+const HEAD_FRAMES = 8;
+const TAIL_FRAMES = 8;
 
 /** Computes default (un-offset) token durations when `dur.onnx` is unavailable. */
 export function defaultTokenDurations(seq: PhraseSequence, velocityScale = 1.0): Float32Array {
@@ -200,7 +201,7 @@ export function resolveTiming(
 
   const firstStartSamples = placed.length > 0 ? Math.min(0, ...placed.map((p) => p.start)) : 0;
   const maxLeadingFrames = Math.max(1, Math.floor((MAX_LEAD_SEC + firstStartSamples / sampleRate) * frameHz));
-  const leadingSpFrames = Math.max(1, Math.min(maxLeadingFrames, Math.round(LEADING_PAD_SEC * frameHz)));
+  const leadingSpFrames = Math.max(1, Math.min(maxLeadingFrames, HEAD_FRAMES));
   const originSec = firstStartSamples / sampleRate - leadingSpFrames / frameHz;
   const leadSamples = Math.max(0, Math.round(-originSec * sampleRate));
 
@@ -267,9 +268,9 @@ export function resolveTiming(
     }
   }
 
-  // Trailing SP pad.
+  // Trailing SP pad (OpenUtau tailFrames = 8).
   const lastEndSec = placed.length > 0 ? placed.at(-1)!.end / sampleRate : 0;
-  pushSp(lastEndSec + TRAILING_PAD_SEC);
+  pushSp(lastEndSec + TAIL_FRAMES / frameHz);
 
   // Cumulative frame rounding: every phoneme end tracks targetEndFrame with zero cumulative drift.
   const tokenDurFrames = new BigInt64Array(outTokens.length);
@@ -356,6 +357,27 @@ export function resolveTiming(
     noteRestList.push(1);
   } else if (noteCurFrame < totalFrames) {
     noteDurList[noteDurList.length - 1] += BigInt(totalFrames - noteCurFrame);
+  }
+
+  // OpenUtau DiffSingerUtils.PaddedNoteTimeline: fill rest groups with nearest non-rest note MIDI.
+  if (noteRestList.every((r) => r === 1)) {
+    noteMidiList.fill(60);
+  } else {
+    for (let i = 0; i < noteRestList.length; i++) {
+      if (!noteRestList[i]) continue;
+      let j = i + 1;
+      while (j < noteRestList.length && noteRestList[j]) j++;
+      if (i === 0) {
+        for (let k = 0; k < j; k++) noteMidiList[k] = noteMidiList[j];
+      } else if (j === noteRestList.length) {
+        for (let k = i; k < j; k++) noteMidiList[k] = noteMidiList[i - 1];
+      } else {
+        const mid = Math.floor((i + j + 1) / 2);
+        for (let k = i; k < mid; k++) noteMidiList[k] = noteMidiList[i - 1];
+        for (let k = mid; k < j; k++) noteMidiList[k] = noteMidiList[j];
+      }
+      i = j;
+    }
   }
 
   const phonemes: Phoneme[] = placed.map((p) => ({

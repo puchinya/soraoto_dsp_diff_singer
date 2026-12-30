@@ -23,6 +23,17 @@ export interface VoicebankSessions {
   dispose(): Promise<void>;
 }
 
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/** Largest integer divisor of 1000 that is <= floor(1000 / steps), matching OpenUtau legacy speedup. */
+export function legacySpeedupForSteps(steps: number, maxSteps = 1000): number {
+  let speedup = Math.max(1, Math.floor(maxSteps / Math.max(1, steps)));
+  while (speedup > 1 && maxSteps % speedup !== 0) speedup--;
+  return speedup;
+}
+
 function checkAborted(signal: AbortSignal) {
   if (signal.aborted) {
     throw signal.reason instanceof Error ? signal.reason : new Error("Render cancelled");
@@ -270,7 +281,7 @@ export async function synthesizePhrase(
     const pitchSteps = Math.max(1, Math.min(20, Math.round(steps / 2)));
     if (names.has("steps")) feeds.steps = new ort.Tensor("int64", BigInt64Array.from([BigInt(pitchSteps)]), []);
     if (names.has("speedup")) {
-      feeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(Math.max(1, Math.round(1000 / pitchSteps)))]), []);
+      feeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(legacySpeedupForSteps(pitchSteps))]), []);
     }
     if (names.has("spk_embed")) {
       const spk = resolveSpeakerEmbed(vb, "pitch", request.state?.speaker, T);
@@ -293,7 +304,15 @@ export async function synthesizePhrase(
   tools.progress(0.62);
 
   // 4. Variance predictor + user expression parameter lanes
-  const genderLane = sampleParamFrames(request.parameters, PARAM.GENDER, 0.0, T, timing.originSec, config.frameHz);
+  const rawGenderLane = sampleParamFrames(request.parameters, PARAM.GENDER, 0.0, T, timing.originSec, config.frameHz);
+  const genderLane = new Float32Array(T);
+  const [minShift, maxShift] = config.keyShiftRange;
+  for (let f = 0; f < T; f++) {
+    const g = clamp(rawGenderLane[f], -1.0, 1.0);
+    if (g < 0 && minShift === 0) genderLane[f] = 0;
+    else if (g > 0 && maxShift === 0) genderLane[f] = 0;
+    else genderLane[f] = g;
+  }
   const velocityLane = sampleParamFrames(request.parameters, PARAM.VELOCITY, 1.0, T, timing.originSec, config.frameHz);
   const breathOffset = sampleParamFrames(request.parameters, PARAM.BREATHINESS, 0.0, T, timing.originSec, config.frameHz);
   const tensionOffset = sampleParamFrames(request.parameters, PARAM.TENSION, 0.0, T, timing.originSec, config.frameHz);
@@ -323,6 +342,9 @@ export async function synthesizePhrase(
       feeds.retake = new ort.Tensor("bool", new Uint8Array(T * k).fill(1), [1, T, k]);
     }
     if (names.has("steps")) feeds.steps = new ort.Tensor("int64", BigInt64Array.from([BigInt(steps)]), []);
+    if (names.has("speedup")) {
+      feeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(legacySpeedupForSteps(steps))]), []);
+    }
     if (names.has("spk_embed")) {
       const spk = resolveSpeakerEmbed(vb, "variance", request.state?.speaker, T);
       if (spk) feeds.spk_embed = new ort.Tensor("float32", spk, [1, T, spk.length / T]);
@@ -334,11 +356,13 @@ export async function synthesizePhrase(
     if (res.tension_pred) tension = Float32Array.from(res.tension_pred.data as Float32Array);
   }
 
+  // OpenUtau DiffSingerUtils.ApplyVarianceDelta ranges:
+  // energy/breathiness/voicing in [-96, 0] (+-12 dB user delta), tension in [-10, 10] (+-5 user delta).
   for (let f = 0; f < T; f++) {
-    energy[f] += energyOffset[f] * 12;
-    breathiness[f] += breathOffset[f] * 12;
-    voicing[f] += voicingOffset[f] * 12;
-    tension[f] += tensionOffset[f] * 10;
+    energy[f] = clamp(energy[f] + energyOffset[f] * 12, -96, 0);
+    breathiness[f] = clamp(breathiness[f] + breathOffset[f] * 12, -96, 0);
+    voicing[f] = clamp(voicing[f] + voicingOffset[f] * 12, -96, 0);
+    tension[f] = clamp(tension[f] + tensionOffset[f] * 5, -10, 10);
   }
   tools.progress(0.72);
 
@@ -357,11 +381,20 @@ export async function synthesizePhrase(
   if (aNames.has("breathiness")) acousticFeeds.breathiness = new ort.Tensor("float32", breathiness, [1, T]);
   if (aNames.has("voicing")) acousticFeeds.voicing = new ort.Tensor("float32", voicing, [1, T]);
   if (aNames.has("tension")) acousticFeeds.tension = new ort.Tensor("float32", tension, [1, T]);
-  if (aNames.has("steps")) acousticFeeds.steps = new ort.Tensor("int64", BigInt64Array.from([BigInt(steps)]), []);
-  if (aNames.has("speedup")) {
-    acousticFeeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(Math.max(1, Math.round(1000 / steps)))]), []);
+  if (config.useContinuousAcceleration || aNames.has("steps")) {
+    if (aNames.has("steps")) acousticFeeds.steps = new ort.Tensor("int64", BigInt64Array.from([BigInt(steps)]), []);
+    if (aNames.has("depth")) acousticFeeds.depth = new ort.Tensor("float32", Float32Array.from([effectiveDepth]), []);
+  } else {
+    if (aNames.has("depth")) {
+      const rawIntDepth = Math.max(1, Math.round(effectiveDepth * 1000));
+      const speedup = Math.max(1, Math.floor(rawIntDepth / steps));
+      const alignedDepth = Math.max(speedup, Math.floor(rawIntDepth / speedup) * speedup);
+      acousticFeeds.depth = new ort.Tensor("int64", BigInt64Array.from([BigInt(alignedDepth)]), []);
+      if (aNames.has("speedup")) acousticFeeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(speedup)]), []);
+    } else if (aNames.has("speedup")) {
+      acousticFeeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(legacySpeedupForSteps(steps))]), []);
+    }
   }
-  if (aNames.has("depth")) acousticFeeds.depth = new ort.Tensor("float32", Float32Array.from([effectiveDepth]), []);
   if (aNames.has("noise")) {
     acousticFeeds.noise = new ort.Tensor("float32", rng.fillNormal(new Float32Array(T * config.numMelBins)), [1, T, config.numMelBins]);
   }
@@ -371,7 +404,15 @@ export async function synthesizePhrase(
   }
 
   const acousticOut = await sessions.acoustic.run(acousticFeeds);
-  const mel = pickOutput(acousticOut, ["mel", "mel_out"]);
+  let mel = pickOutput(acousticOut, ["mel", "mel_out"]);
+  if (config.acousticMelBase !== config.vocoderMelBase) {
+    // OpenUtau DiffSingerRenderer mel base conversion (e <-> 10)
+    const factor = config.vocoderMelBase === "e" ? 2.30259 : 0.434294;
+    const src = mel.data as Float32Array;
+    const converted = new Float32Array(src.length);
+    for (let i = 0; i < src.length; i++) converted[i] = src[i] * factor;
+    mel = new ort.Tensor("float32", converted, mel.dims);
+  }
   tools.progress(0.86);
 
   // 6. Vocoder (WebGPU) -> PCM waveform
