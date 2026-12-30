@@ -156,6 +156,68 @@ describe("Japanese phonemizer & timing", () => {
     expect(a1Ph.end).toBeLessThanOrEqual(a2Ph.start);
     expect(a2Ph.end).toBeGreaterThan(a2Ph.start);
   });
+
+  it("prunes collapsed inter-note SP on gated notes and keeps zero cumulative frame drift", async () => {
+    const blob = makeZip([
+      { path: "dsconfig.yaml", body: "acoustic: acoustic.onnx\n" },
+      { path: "acoustic.onnx", body: new Uint8Array([1]) },
+      { path: "vocoder.onnx", body: new Uint8Array([1]) },
+      { path: "phonemes.txt", body: "SP\nAP\na\ni\nu\ne\no\ns\nk\nr\n" },
+    ]);
+    const vb = await loadVoicebank(blob);
+    const sr = 48000;
+    const frameHz = vb.config.frameHz;
+
+    // 1. Gated notes (50 ms gap between notes) with consonant-initial syllables ("さ" "く" "ら"):
+    //    Next consonant (~65 ms) overlaps previous vowel -> NO internal SP should be emitted.
+    const lyrics = ["さ", "く", "ら"];
+    const gated: RenderNote[] = lyrics.map((ch, i) => ({
+      start: i * 24000,
+      end: i * 24000 + 21600, // 0.45s note + 0.05s gap (gate 0.9)
+      pitch: 60 + i * 2,
+      velocity: 0.8,
+      lyric: { surface: ch, reading: ch, language: "ja-JP", index: 0, count: 1, word_after: true, phrase_start: i === 0, phrase_end: i === 2 },
+      phonemes: [],
+      curves: [],
+    }));
+    const seq = buildPhraseSequence(gated, sr, frameHz, vb);
+    // buildPhraseSequence initially inserted SPs for the 50 ms gaps...
+    expect(seq.tokens.filter((t) => t === "SP").length).toBe(4);
+    const durs = defaultTokenDurations(seq, 1.0);
+    const resolved = resolveTiming(gated, seq, durs, sr, frameHz, 3 * 24000);
+    // ...but resolveTiming prunes collapsed internal SPs, leaving only leading & trailing SP!
+    expect(resolved.tokens).toEqual(["SP", "s", "a", "k", "u", "r", "a", "SP"]);
+    expect(resolved.wordDiv).toEqual(BigInt64Array.from([1n, 2n, 2n, 2n, 1n]));
+    expect(resolved.wordDurFrames.reduce((a, b) => a + b, 0n)).toBe(BigInt(resolved.totalFrames));
+
+    // 2. Genuine 120 ms rest between vowel-only notes ("あ" -> "い") preserves a single internal SP.
+    const restNotes: RenderNote[] = [
+      { start: 0, end: 18000, pitch: 60, velocity: 0.8, lyric: { surface: "あ", reading: "あ", language: "ja-JP", index: 0, count: 1, word_after: true, phrase_start: true, phrase_end: false }, phonemes: [], curves: [] },
+      { start: 23760, end: 42000, pitch: 62, velocity: 0.8, lyric: { surface: "い", reading: "い", language: "ja-JP", index: 0, count: 1, word_after: true, phrase_start: false, phrase_end: true }, phonemes: [], curves: [] },
+    ];
+    const rSeq = buildPhraseSequence(restNotes, sr, frameHz, vb);
+    const rRes = resolveTiming(restNotes, rSeq, defaultTokenDurations(rSeq, 1.0), sr, frameHz, 42000);
+    expect(rRes.tokens).toEqual(["SP", "a", "SP", "i", "SP"]);
+
+    // 3. Long 20-note phrase keeps end alignment within +-1 frame (no cumulative rounding drift).
+    const longNotes: RenderNote[] = Array.from({ length: 20 }, (_, i) => ({
+      start: i * 16000,
+      end: i * 16000 + 14400, // 333ms grid, 300ms note (33ms gate gap)
+      pitch: 60 + (i % 5),
+      velocity: 0.8,
+      lyric: { surface: "さ", reading: "さ", language: "ja-JP", index: 0, count: 1, word_after: true, phrase_start: i === 0, phrase_end: i === 19 },
+      phonemes: [],
+      curves: [],
+    }));
+    const lSeq = buildPhraseSequence(longNotes, sr, frameHz, vb);
+    const lRes = resolveTiming(longNotes, lSeq, defaultTokenDurations(lSeq, 1.0), sr, frameHz, 20 * 16000);
+    expect(lRes.tokens.filter((t) => t === "SP").length).toBe(2); // leading + trailing only
+    // Frame index where the last phoneme ends must match last note end within 1 frame.
+    const framesBeforeTrailingSp = lRes.totalFrames - Number(lRes.tokenDurFrames.at(-1)!);
+    const actualLastEndSec = lRes.originSec + framesBeforeTrailingSp / frameHz;
+    const expectedLastEndSec = longNotes.at(-1)!.end / sr;
+    expect(Math.abs(actualLastEndSec - expectedLastEndSec)).toBeLessThanOrEqual(1 / frameHz);
+  });
 });
 
 describe("curves, RNG, resampler, and WebGPU guard", () => {

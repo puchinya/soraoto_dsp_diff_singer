@@ -208,17 +208,19 @@ export async function synthesizePhrase(
     request.length,
   );
   const T = timing.totalFrames;
+  const numOutTokens = timing.tokens.length;
+  const numOutWords = timing.wordDiv.length;
   tools.progress(0.5);
 
-  // Helper to run ph_dur-based linguistic encoder (pitch / variance)
+  // Helper to run ph_dur-based linguistic encoder (pitch / variance) using post-timing active tokens
   const runFrameLinguistic = async (session: OrtTypes.InferenceSession) => {
     const feeds: Record<string, OrtTypes.Tensor> = {};
     const names = new Set(session.inputNames);
-    if (names.has("tokens")) feeds.tokens = new ort.Tensor("int64", seq.varianceTokenIds, [1, numTokens]);
-    if (names.has("languages")) feeds.languages = new ort.Tensor("int64", seq.languageIds, [1, numTokens]);
-    if (names.has("ph_dur")) feeds.ph_dur = new ort.Tensor("int64", timing.tokenDurFrames, [1, numTokens]);
-    if (names.has("word_div")) feeds.word_div = new ort.Tensor("int64", seq.wordDiv, [1, numWords]);
-    if (names.has("word_dur")) feeds.word_dur = new ort.Tensor("int64", timing.wordDurFrames, [1, numWords]);
+    if (names.has("tokens")) feeds.tokens = new ort.Tensor("int64", timing.varianceTokenIds, [1, numOutTokens]);
+    if (names.has("languages")) feeds.languages = new ort.Tensor("int64", timing.languageIds, [1, numOutTokens]);
+    if (names.has("ph_dur")) feeds.ph_dur = new ort.Tensor("int64", timing.tokenDurFrames, [1, numOutTokens]);
+    if (names.has("word_div")) feeds.word_div = new ort.Tensor("int64", timing.wordDiv, [1, numOutWords]);
+    if (names.has("word_dur")) feeds.word_dur = new ort.Tensor("int64", timing.wordDurFrames, [1, numOutWords]);
     const res = await session.run(feeds);
     return res.encoder_out ?? pickOutput(res, ["encoder_out"]);
   };
@@ -239,10 +241,10 @@ export async function synthesizePhrase(
     const feeds: Record<string, OrtTypes.Tensor> = {};
     const names = new Set(sessions.pitch.inputNames);
     if (names.has("encoder_out") && pitchEnc) feeds.encoder_out = pitchEnc;
-    if (names.has("ph_dur")) feeds.ph_dur = new ort.Tensor("int64", timing.tokenDurFrames, [1, numTokens]);
-    if (names.has("note_midi")) feeds.note_midi = new ort.Tensor("float32", seq.noteMidi, [1, numWords]);
-    if (names.has("note_rest")) feeds.note_rest = new ort.Tensor("bool", seq.noteRest, [1, numWords]);
-    if (names.has("note_dur")) feeds.note_dur = new ort.Tensor("int64", timing.wordDurFrames, [1, numWords]);
+    if (names.has("ph_dur")) feeds.ph_dur = new ort.Tensor("int64", timing.tokenDurFrames, [1, numOutTokens]);
+    if (names.has("note_midi")) feeds.note_midi = new ort.Tensor("float32", timing.noteMidi, [1, numOutWords]);
+    if (names.has("note_rest")) feeds.note_rest = new ort.Tensor("bool", timing.noteRest, [1, numOutWords]);
+    if (names.has("note_dur")) feeds.note_dur = new ort.Tensor("int64", timing.wordDurFrames, [1, numOutWords]);
     if (names.has("pitch")) feeds.pitch = new ort.Tensor("float32", baseMidi, [1, T]);
     if (names.has("expr")) feeds.expr = new ort.Tensor("float32", new Float32Array(T).fill(1.0), [1, T]);
     if (names.has("retake")) feeds.retake = new ort.Tensor("bool", new Uint8Array(T).fill(1), [1, T]);
@@ -290,7 +292,7 @@ export async function synthesizePhrase(
     const feeds: Record<string, OrtTypes.Tensor> = {};
     const names = new Set(sessions.variance.inputNames);
     if (names.has("encoder_out") && varEnc) feeds.encoder_out = varEnc;
-    if (names.has("ph_dur")) feeds.ph_dur = new ort.Tensor("int64", timing.tokenDurFrames, [1, numTokens]);
+    if (names.has("ph_dur")) feeds.ph_dur = new ort.Tensor("int64", timing.tokenDurFrames, [1, numOutTokens]);
     if (names.has("pitch")) feeds.pitch = new ort.Tensor("float32", f0Midi, [1, T]);
     if (names.has("energy")) feeds.energy = new ort.Tensor("float32", energy, [1, T]);
     if (names.has("breathiness")) feeds.breathiness = new ort.Tensor("float32", breathiness, [1, T]);
@@ -325,9 +327,9 @@ export async function synthesizePhrase(
   checkAborted(tools.signal);
   const acousticFeeds: Record<string, OrtTypes.Tensor> = {};
   const aNames = new Set(sessions.acoustic.inputNames);
-  if (aNames.has("tokens")) acousticFeeds.tokens = new ort.Tensor("int64", seq.tokenIds, [1, numTokens]);
-  if (aNames.has("languages")) acousticFeeds.languages = new ort.Tensor("int64", seq.languageIds, [1, numTokens]);
-  if (aNames.has("durations")) acousticFeeds.durations = new ort.Tensor("int64", timing.tokenDurFrames, [1, numTokens]);
+  if (aNames.has("tokens")) acousticFeeds.tokens = new ort.Tensor("int64", timing.tokenIds, [1, numOutTokens]);
+  if (aNames.has("languages")) acousticFeeds.languages = new ort.Tensor("int64", timing.languageIds, [1, numOutTokens]);
+  if (aNames.has("durations")) acousticFeeds.durations = new ort.Tensor("int64", timing.tokenDurFrames, [1, numOutTokens]);
   if (aNames.has("f0")) acousticFeeds.f0 = new ort.Tensor("float32", f0Hz, [1, T]);
   if (aNames.has("pitch")) acousticFeeds.pitch = new ort.Tensor("float32", f0Midi, [1, T]);
   if (aNames.has("gender")) acousticFeeds.gender = new ort.Tensor("float32", genderLane, [1, T]);
