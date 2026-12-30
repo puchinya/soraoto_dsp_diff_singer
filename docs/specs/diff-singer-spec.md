@@ -1,0 +1,158 @@
+# DiffSinger プラグイン仕様
+
+**状態:** 規範  
+**上位仕様:** `soraoto_dsl` の `docs/specs/soraotoDSL/`（§22 パッケージ、§24 descriptor、§31.16 合成器、§39.7 歌、§69–70 専用 GUI・ステート・ファイル枠）
+
+この文書は、`soraoto_dsp_diff_singer` が提供する DiffSinger プラグインの外から観察できる動作と公開の契約（WHAT）を定める。共通の soraotoDSL と Plugin ABI 1.0 の意味は再定義しない。
+
+---
+
+## 1. 識別とパッケージ
+
+| 項目 | 値 |
+|---|---|
+| Plugin ID | `net.puchinya.soraoto.diff-singer` |
+| 表示名 | `DiffSinger` |
+| 種類 (`kinds`) | `["instrument"]` |
+| パッケージ形式 | `.soraotoplug`（§22.1 ZIP コンテナ） |
+| 必須エントリ | `/plugin.wasm`、`/renderer/main.js`、推論ランタイムの `/renderer/*.wasm` |
+| 同梱アーカイブ (`soraoto.archive`) | `/ui/main.soraotoui`、`/docs/guide.md`、ライセンス全文 |
+| モデル重みの同梱 | なし（音声モデルおよびボコーダは利用者がファイルの枠へ登録する） |
+
+- `plugin.wasm` は Plugin ABI 1.0（位置独立、`dylink.0`、`simd128`、`shared-memory`、`no_std`）に適合しなければならない。
+- `/renderer/main.js` は外部 `import` を持たない単一の ES モジュールとし、外部ネットワークと通信してはならない（§31.16）。
+
+---
+
+## 2. 動作環境と WebGPU の要件
+
+- 合成器は **WebGPU（`navigator.gpu` および有効な GPU アダプタ/デバイス）** を必須とする。
+- WebGPU が利用できない環境、または GPU アダプタ／デバイスの取得に失敗した環境では、CPU 推論へ暗黙に切り替えず、理由を含むエラーを返してそのフレーズの合成を失敗させなければならない。
+- デバイスのロスト（`device.lost`）が発生した場合は、そのフレーズを失敗として報告し、次の要求で再初期化を試みるか明示的なエラーとする。
+
+---
+
+## 3. 入出力バスと合成器宣言
+
+### 3.1 音声・イベントバス
+
+| バス ID | 名前 | 向き | 役割 / 方言 | 配置 |
+|---|---|---|---|---|
+| 1 | `Notes` | input (event) | `soraoto-vocal-v1` | 1 チャンネル |
+| 2 | `Main Out` | output (audio) | `main` | ステレオ (`L`, `R`) |
+| 3 | `Voice` | input (audio) | `rendered` | ステレオ (`L`, `R`) |
+
+### 3.2 `RendererDescriptorV1`（§31.16）
+
+| フィールド | 値 |
+|---|---|
+| `bus_id` | `3` |
+| `parameters` | 合成器が参照するパラメータ ID の一覧（§4 の合成器パラメータ） |
+| `control_hz` | `100` |
+| `timeout_ms` | `120000` |
+| `phonemes` | `true` |
+
+---
+
+## 4. パラメータ
+
+リアルタイム処理（`plugin.wasm`）で即時反映されるパラメータと、合成器（`/renderer/main.js`）でフレーズ再合成に使うパラメータを明確に分ける。
+
+| ID | `path` | 型 | 範囲 | 既定値 | 補間 / オートメーション | 適用先 | 効果 |
+|---|---|---|---|---|---|---|---|
+| 1 | `level` | `float` | `0.0..2.0` | `1.0` | `linear` / `sample_accurate` | `plugin.wasm` | 出力ゲイン。変更しても再合成を起こさない |
+| 2 | `gender` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 声質・フォルマントのシフト量 |
+| 3 | `velocity` | `float` | `0.5..2.0` | `1.0` | `linear` / `sample_accurate` | 合成器 | 子音長の伸縮倍率（大きいほど子音が速い） |
+| 4 | `breathiness` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 息成分のオフセット（音源が対応する場合） |
+| 5 | `tension` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 声の張りのオフセット（音源が対応する場合） |
+| 6 | `energy` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 声量ダイナミクスのオフセット（音源が対応する場合） |
+| 7 | `voicing` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 有声度のオフセット（音源が対応する場合） |
+| 8 | `steps` | `int` | `1..100` | `20` | `step` / `none` | 合成器 | 拡散（またはフロー）推論のステップ数 |
+| 9 | `depth` | `float` | `0.0..1.0` | `1.0` | `step` / `none` | 合成器 | Shallow Diffusion の深さ |
+| 10 | `language` | `enum` | `auto`, `ja` | `auto` | `step` / `none` | 合成器 | 歌詞の音素化に使う言語（`auto` は歌詞の `language` と音源設定から判定） |
+
+- 音源の `dsconfig.yaml` が対応していないバリアンス項目（例: `use_breathiness_embed` が偽の場合の `breathiness`）のパラメータ値は無視し、エラーにしない。
+
+---
+
+## 5. ファイルの枠と曲のステート
+
+### 5.1 `file_slots`（§70.6）
+
+| `id` | 拡張子 | `max_count` | `max_bytes` | `required` | 用途 |
+|---|---|---|---|---|---|
+| `voicebanks` | `zip`, `ouvb` | `16` | `1073741824` (1 GiB) | `true` | OpenUtau 形式の DiffSinger 音源アーカイブ |
+| `vocoders` | `zip`, `onnx` | `8` | `536870912` (512 MiB) | `false` | 外部ボコーダ（音源非同梱時、または明示的な差し替え用） |
+
+### 5.2 `song` ステート（§70.5）
+
+`state_targets` は `["song"]` とする。`state_schema.song` は以下のキーを定義する。
+
+| キー | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `voicebank` | `file` | 任意 | `voicebanks` 枠から選んだ音源ファイル名 |
+| `vocoder` | `file` | 任意 | `vocoders` 枠から選んだ外部ボコーダファイル名。未指定なら音源同梱ボコーダを使用 |
+| `speaker` | `string` | 任意 | マルチ話者音源の話者名。未指定なら音源の既定話者を使用 |
+| `seed` | `int` (`0..2147483647`) | 任意 | 拡散推論の乱数基準シード（既定 `0`） |
+
+- `voicebank` が未指定のまま合成要求を受けた場合、合成器は音源が未選択である旨の明確なエラーを返す。
+- 音源にボコーダが同梱されておらず、`vocoder` も未指定の場合、合成器はボコーダが必要である旨の明確なエラーを返す。
+- 未知のキーまたは型違反を含む `song` ステートは `CHECK_STATE` で問題箇所を報告し、`SET_STATE` で `SORAOTO_E_INVALID_ARGUMENT` を返す。
+
+### 5.3 コマンド（§70.2, §70.8）
+
+| コマンド ID | 引数 | 戻り値 | 説明 |
+|---|---|---|---|
+| `choose_voicebank` | `voicebanks: files` | `none` | 枠の音源一覧を検査し、1 件なら選択、複数なら `show_menu` で選択メニューを表示する |
+| `choose_speaker` | `voicebanks: files` | `none` | 選択中の音源に含まれる話者一覧を検査し、`show_menu` で話者選択メニューを表示する |
+| `choose_vocoder` | `vocoders: files` | `none` | 枠のボコーダ一覧（および「音源同梱を使用」）を `show_menu` で表示して選択する |
+| `inspect_voicebank` | `voicebanks: files` | `choices` | 登録済み音源のメタデータ（表示名、対応モデル、話者数など）を返す |
+
+---
+
+## 6. 対応する DiffSinger 音源形式と合成仕様
+
+### 6.1 音源形式（第 1 ターゲット: OpenUtau DiffSinger v2 / 日本語）
+
+アーカイブ（`.zip` / `.ouvb`）内のルートまたは単一トップレベルディレクトリ配下に以下を持つ音源を対象とする。
+
+- 必須:
+  - 音響設定 `dsconfig.yaml`（および `character.yaml` / `character.txt` のいずれか）
+  - 音響モデル `acoustic.onnx`（または `dsconfig.yaml` の `acoustic` 指定パス）
+  - 音素辞書 `dsdict-*.yaml` / `dictionary.txt` / `phonemes.json` / `phonemes.txt`
+- 任意（v2 モジュール構成）:
+  - 言語エンコーダ・継続長モデル: `dsdur/linguistic.onnx`、`dsdur/dur.onnx`（または `dsconfig.yaml` 指定）
+  - 音高予測モデル: `dspitch/pitch.onnx`（および `dspitch/dsconfig.yaml`）
+  - バリアンス予測モデル: `dsvariance/variance.onnx`（および `dsvariance/dsconfig.yaml`）
+  - 同梱ボコーダ: `dsvocoder/*.onnx` + `vocoder.yaml`（または `vocoder` 指定パス）
+  - 話者埋め込み: `*.emb` または `speakers` 定義
+
+### 6.2 歌詞・音素とタイミング（§31.16, §39.7）
+
+- 歌詞の読みは `note.lyric.reading` が非空ならそれを用い、空なら `note.lyric.surface` を用いる。
+- メリスマ（`note.lyric.index > 0`）は新たな子音を立てず、直前音符の母音を継続する。
+- 日本語のひらがな・カタカナ・ローマ字は、音源の音素辞書（`dsdict-*.yaml` / `dictionary.txt` 等）に従って子音・母音列へ分解する。促音（`っ`/`ッ`）、撥音（`ん`/`ン`）、長音（`ー`）、ブレス（`AP`）、無音（`SP`）を適切に扱う。
+- 合成器はすべての音符の音素について、ずれ適用前の既定位置（`base_start`, `base_end`）と、要求の `phonemes`（`phoneme_offsets`）適用後の位置（`start`, `end`）を返す。
+- 音素の順序は常に保たれ、すべての音素が 1 サンプル以上の長さを持ち、`-lead <= start <= end <= 出力長` を満たす。
+
+### 6.3 音高（`pitch` と `pitch_curve`）
+
+- 音符の `pitch`（MIDI ノート番号、小数許容）をモデル入力の基礎音高とする。
+- `note.curves` に `expression: 1`（ピッチベンド、半音単位の相対値）が含まれる場合、該当区間の F0 に反映する。
+
+### 6.4 出力音声と再現性
+
+- 出力音声はモノラル（1 チャンネル `Float32Array`）、サンプルレートは `request.sample_rate` に一致させ、すべてのサンプルが有限値でなければならない。
+- 先行子音による開始前の発音長を `lead` サンプル（`0 <= lead <= 10 * sample_rate`）として返す。
+- 出力長は `lead + request.length + 30 * sample_rate` を超えてはならない。
+- 拡散推論に用いる乱数シードは、`request` の内容と `state.seed` から決定的に導出する。ただし WebGPU の浮動小数点演算は GPU やドライバによって最下位ビット単位の差が生じ得るため、`descriptor.deterministic_dsp` は `false` とする。
+
+---
+
+## 7. 適合条件と検証基準
+
+1. `plugin.wasm` が `soraoto_dsl` の `tools/soraoto-abi/soraoto_abi_check.py` の静的・動的検査に合格する。
+2. `archive/ui/main.soraotoui` が `soraoto_dsl` の `readScreen` 検査に誤り 0 件で合格する。
+3. WebGPU 非対応環境で CPU フォールバックせず明示的なエラーを返す。
+4. 外部通信を一切行わずに Blob URL の Dedicated Worker 内で WebGPU 推論が動作する。
+5. `phoneme_offsets` の適用結果と返却 `phonemes` が `soraoto_dsl` の `phonemesOf` 検証を通過する。

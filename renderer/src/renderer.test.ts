@@ -1,0 +1,210 @@
+import { describe, expect, it } from "vitest";
+import { deflateRawSync } from "node:zlib";
+import { buildPhraseSequence } from "./phonemizer/index.ts";
+import { katakanaToHiragana, phonemizeJapaneseSyllable } from "./phonemizer/ja.ts";
+import { buildBasePitchMidi, sampleParamFrames } from "./pipeline/curves.ts";
+import { defaultTokenDurations, resolveTiming } from "./pipeline/timing.ts";
+import { resampleAudio } from "./resample.ts";
+import { DeterministicRng, hashSeed } from "./rng.ts";
+import { EXPRESSION_PITCH, PARAM, type RenderNote } from "./types.ts";
+import { loadVoicebank } from "./voicebank.ts";
+import { requireWebGpu } from "./webgpu.ts";
+import { parseYaml } from "./yaml.ts";
+import { ZipArchive } from "./zip.ts";
+
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  for (let i = 0; i < 8; i++) n = n & 1 ? (n >>> 1) ^ 0xedb88320 : n >>> 1;
+  return n;
+});
+function crc32(bytes: Uint8Array): number {
+  let c = ~0;
+  for (const b of bytes) c = (c >>> 8) ^ CRC_TABLE[(c ^ b) & 255];
+  return ~c >>> 0;
+}
+
+function makeZip(entries: { path: string; body: string | Uint8Array; compress?: boolean }[]): Blob {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  const cd: Uint8Array<ArrayBuffer>[] = [];
+  const u16 = (...v: number[]) => v.flatMap((n) => [n & 255, n >>> 8]);
+  const u32 = (...v: number[]) => v.flatMap((n) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24]);
+  let offset = 0;
+  for (const e of entries) {
+    const raw = typeof e.body === "string" ? new TextEncoder().encode(e.body) : e.body;
+    const packed = e.compress ? new Uint8Array(deflateRawSync(raw)) : new Uint8Array(raw);
+    const method = e.compress ? 8 : 0;
+    const name = new TextEncoder().encode(e.path);
+    const head = [...u16(20, 0x800, method, 0, 0x21), ...u32(crc32(raw), packed.length, raw.length), ...u16(name.length, 0)];
+    parts.push(Uint8Array.from([...u32(0x04034b50), ...head]), name, packed);
+    cd.push(Uint8Array.from([...u32(0x02014b50), ...u16(20), ...head, ...u16(0, 0, 0), ...u32(0, offset)]), name);
+    offset += 30 + name.length + packed.length;
+  }
+  const cdSize = cd.reduce((n, b) => n + b.length, 0);
+  const eocd = Uint8Array.from([...u32(0x06054b50), ...u16(0, 0, entries.length, entries.length), ...u32(cdSize, offset), ...u16(0)]);
+  return new Blob([...parts, ...cd, eocd], { type: "application/zip" });
+}
+
+describe("yaml & zip & voicebank", () => {
+  it("parses OpenUtau dsconfig and dsdict YAML", () => {
+    const cfg = parseYaml(`
+sample_rate: 44100
+hop_size: 512
+use_breathiness_embed: true
+speakers:
+  - normal
+  - whisper
+entries:
+  - grapheme: さ
+    phonemes: [s, a]
+`) as Record<string, unknown>;
+    expect(cfg.sample_rate).toBe(44100);
+    expect(cfg.use_breathiness_embed).toBe(true);
+    expect(cfg.speakers).toEqual(["normal", "whisper"]);
+    expect(cfg.entries).toEqual([{ grapheme: "さ", phonemes: ["s", "a"] }]);
+  });
+
+  it("opens stored and deflated ZIP archives and loads voicebank metadata", async () => {
+    const blob = makeZip([
+      { path: "MySinger/character.yaml", body: "name: Sora\n", compress: true },
+      {
+        path: "MySinger/dsconfig.yaml",
+        body: "sample_rate: 44100\nhop_size: 512\nnum_mel_bins: 128\nacoustic: acoustic.onnx\nspeakers: [normal, soft]\n",
+        compress: true,
+      },
+      { path: "MySinger/acoustic.onnx", body: new Uint8Array([1, 2, 3]) },
+      { path: "MySinger/dsvocoder/vocoder.onnx", body: new Uint8Array([4, 5, 6]) },
+      { path: "MySinger/phonemes.txt", body: "SP\nAP\na\ni\nu\ne\no\ns\nk\nsh\nN\ncl\n", compress: true },
+      { path: "MySinger/dsdict-ja.yaml", body: "entries:\n  - grapheme: さ\n    phonemes: [s, a]\n", compress: true },
+    ]);
+
+    const zip = await ZipArchive.open(blob);
+    expect(zip.has("dsconfig.yaml")).toBe(true);
+
+    const vb = await loadVoicebank(blob);
+    expect(vb.config.name).toBe("Sora");
+    expect(vb.config.speakers).toEqual(["normal", "soft"]);
+    expect(vb.config.acousticPath).toBe("acoustic.onnx");
+    expect(vb.config.vocoderPath).toBe("dsvocoder/vocoder.onnx");
+    expect(vb.dictionary.get("さ")).toEqual(["s", "a"]);
+  });
+
+  it("fails with an explicit error when no vocoder is bundled or provided", async () => {
+    const blob = makeZip([
+      { path: "dsconfig.yaml", body: "acoustic: acoustic.onnx\n" },
+      { path: "acoustic.onnx", body: new Uint8Array([1]) },
+    ]);
+    await expect(loadVoicebank(blob)).rejects.toThrow(/No vocoder found/i);
+  });
+});
+
+describe("Japanese phonemizer & timing", () => {
+  const vocab = new Map(["SP", "AP", "a", "i", "u", "e", "o", "s", "k", "sh", "t", "n", "N", "cl"].map((p, i) => [p, i]));
+  const dict = new Map<string, string[]>([["さ", ["s", "a"]], ["き", ["k", "i"]]]);
+
+  it("converts katakana, hiragana, romaji, and special tokens", () => {
+    expect(katakanaToHiragana("サクラ")).toBe("さくら");
+    expect(phonemizeJapaneseSyllable("サ", "a", dict, vocab)).toEqual(["s", "a"]);
+    expect(phonemizeJapaneseSyllable("し", "a", dict, vocab)).toEqual(["sh", "i"]);
+    expect(phonemizeJapaneseSyllable("ん", "a", dict, vocab)).toEqual(["N"]);
+    expect(phonemizeJapaneseSyllable("ー", "i", dict, vocab)).toEqual(["i"]);
+  });
+
+  it("preserves §31.16 phoneme timing invariants with phoneme_offsets", async () => {
+    const blob = makeZip([
+      { path: "dsconfig.yaml", body: "acoustic: acoustic.onnx\n" },
+      { path: "acoustic.onnx", body: new Uint8Array([1]) },
+      { path: "vocoder.onnx", body: new Uint8Array([1]) },
+      { path: "phonemes.txt", body: "SP\nAP\na\ni\nu\ne\no\ns\nk\n" },
+    ]);
+    const vb = await loadVoicebank(blob);
+    const sr = 48000;
+    const notes: RenderNote[] = [
+      {
+        start: 0,
+        end: 24000,
+        pitch: 60,
+        velocity: 0.8,
+        lyric: { surface: "さ", reading: "さ", language: "ja-JP", index: 0, count: 2, word_after: false, phrase_start: true, phrase_end: false },
+        phonemes: [{ index: 0, offset: -1440 }, { index: 1, offset: 480 }],
+        curves: [],
+      },
+      {
+        start: 24000,
+        end: 48000,
+        pitch: 62,
+        velocity: 0.8,
+        lyric: { surface: "さ", reading: "さ", language: "ja-JP", index: 1, count: 2, word_after: true, phrase_start: false, phrase_end: true },
+        phonemes: [],
+        curves: [],
+      },
+    ];
+    const seq = buildPhraseSequence(notes, sr, vb.config.frameHz, vb);
+    // Second note is melisma -> vowel only ["a"]
+    expect(seq.notePhonemes[0].phonemes).toEqual(["s", "a"]);
+    expect(seq.notePhonemes[1].phonemes).toEqual(["a"]);
+
+    const durs = defaultTokenDurations(seq, 1.0);
+    const resolved = resolveTiming(notes, seq, durs, sr, vb.config.frameHz, 48000);
+
+    expect(resolved.leadSamples).toBeGreaterThan(0);
+    expect(resolved.phonemes.length).toBe(3);
+    // Check soraoto_dsl phonemesOf invariants
+    const [sPh, a1Ph, a2Ph] = resolved.phonemes;
+    expect(sPh.start).toBeLessThan(sPh.base_start); // negative offset moved 's' earlier
+    expect(a1Ph.start).toBeGreaterThan(a1Ph.base_start); // positive offset moved 'a' later
+    expect(sPh.end).toBe(a1Ph.start); // adjacent boundary moved together
+    expect(sPh.start).toBeGreaterThanOrEqual(-resolved.leadSamples);
+    expect(a1Ph.end).toBeLessThanOrEqual(a2Ph.start);
+    expect(a2Ph.end).toBeGreaterThan(a2Ph.start);
+  });
+});
+
+describe("curves, RNG, resampler, and WebGPU guard", () => {
+  it("applies pitch_curve and resamples parameter lanes", () => {
+    const notes: RenderNote[] = [
+      {
+        start: 0,
+        end: 48000,
+        pitch: 60,
+        velocity: 1,
+        phonemes: [],
+        curves: [{ expression: EXPRESSION_PITCH, points: [[0, 0], [24000, 2], [48000, 0]] }],
+      },
+    ];
+    const { midi } = buildBasePitchMidi(notes, 100, 0, 100, 48000);
+    expect(midi[0]).toBeCloseTo(60, 2);
+    expect(midi[50]).toBeCloseTo(62, 2);
+
+    const lane = sampleParamFrames([{ id: PARAM.GENDER, control_hz: 10, values: [0, 1] }], PARAM.GENDER, 0, 10, 0, 100);
+    expect(lane[0]).toBeCloseTo(0, 3);
+    expect(lane[5]).toBeCloseTo(0.5, 3);
+  });
+
+  it("produces deterministic Gaussian noise for the same seed", () => {
+    const s = hashSeed("phrase-1", 7);
+    const a = new DeterministicRng(s).fillNormal(new Float32Array(16));
+    const b = new DeterministicRng(s).fillNormal(new Float32Array(16));
+    expect(Array.from(a)).toEqual(Array.from(b));
+  });
+
+  it("resamples 44.1 kHz sine cleanly to 48 kHz", () => {
+    const sr1 = 44100;
+    const sr2 = 48000;
+    const src = new Float32Array(4410);
+    for (let i = 0; i < src.length; i++) src[i] = Math.sin((2 * Math.PI * 440 * i) / sr1);
+    const dst = resampleAudio(src, sr1, sr2);
+    expect(dst.length).toBe(4800);
+    // Check mid-section amplitude & zero NaNs
+    let peak = 0;
+    for (let i = 100; i < dst.length - 100; i++) {
+      expect(Number.isFinite(dst[i])).toBe(true);
+      peak = Math.max(peak, Math.abs(dst[i]));
+    }
+    expect(peak).toBeGreaterThan(0.95);
+    expect(peak).toBeLessThan(1.05);
+  });
+
+  it("fails explicitly when WebGPU is unavailable (no CPU fallback)", async () => {
+    // In Node test environment navigator.gpu is undefined.
+    await expect(requireWebGpu()).rejects.toThrow(/requires WebGPU/i);
+  });
+});

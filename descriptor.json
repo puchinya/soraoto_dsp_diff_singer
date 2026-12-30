@@ -1,0 +1,583 @@
+{
+ "abi_major": 1,
+ "abi_minor": 0,
+ "id": "net.puchinya.soraoto.diff-singer",
+ "vendor": "soraotoDSL",
+ "name": "DiffSinger",
+ "homepage": "https://github.com/puchinya/soraoto_dsp_diff_singer",
+ "description": "WebGPU DiffSinger singing voice synthesizer for OpenUtau voicebanks.",
+ "tags": [
+  "vocal",
+  "singer",
+  "diffsinger",
+  "webgpu"
+ ],
+ "license": {
+  "copyright": "Copyright (c) 2026 puchinya",
+  "license": "MIT",
+  "source": "LICENSE"
+ },
+ "third_party": [
+  {
+   "name": "ONNX Runtime Web",
+   "copyright": "Copyright (c) Microsoft Corporation",
+   "license": "MIT",
+   "url": "https://github.com/microsoft/onnxruntime",
+   "source": "licenses/onnxruntime-web.txt"
+  }
+ ],
+ "kinds": [
+  "instrument"
+ ],
+ "max_instances": null,
+ "compatible_plugin_ids": [],
+ "required_wasm_features": [
+  "simd128",
+  "shared-memory"
+ ],
+ "required_host_features": [],
+ "optional_host_features": [],
+ "process_context_requirements": [],
+ "supports_f64": false,
+ "supports_in_place": false,
+ "deterministic_dsp": false,
+ "distributable": true,
+ "process_modes": [
+  "realtime",
+  "offline"
+ ],
+ "io_modes": [
+  "simple",
+  "advanced",
+  "offline"
+ ],
+ "units": [
+  {
+   "id": 0,
+   "parent_id": null,
+   "name": "Root",
+   "program_list_id": null
+  }
+ ],
+ "audio_buses": [
+  {
+   "id": 2,
+   "name": "Main Out",
+   "unit_id": 0,
+   "direction": "output",
+   "role": "main",
+   "sample_semantics": "audio",
+   "default_active": true,
+   "required": true,
+   "supported_layouts": [
+    {
+     "kind": "speakers",
+     "channels": [
+      "L",
+      "R"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "name": "Voice",
+   "unit_id": 0,
+   "direction": "input",
+   "role": "rendered",
+   "sample_semantics": "audio",
+   "default_active": true,
+   "required": true,
+   "supported_layouts": [
+    {
+     "kind": "speakers",
+     "channels": [
+      "L",
+      "R"
+     ]
+    }
+   ]
+  }
+ ],
+ "event_buses": [
+  {
+   "id": 1,
+   "name": "Notes",
+   "direction": "input",
+   "unit_id": 0,
+   "channel_count": 1,
+   "channel_unit_overrides": [],
+   "dialects": [
+    "soraoto-vocal-v1"
+   ]
+  }
+ ],
+ "routing_hints": [],
+ "parameters": [
+  {
+   "id": 1,
+   "path": "level",
+   "name": "Level",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 1.0,
+   "min": 0.0,
+   "max": 2.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Output gain applied in realtime without re-rendering the vocal phrase."
+  },
+  {
+   "id": 2,
+   "path": "gender",
+   "name": "Gender",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 0.0,
+   "min": -1.0,
+   "max": 1.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Shifts vocal formant character; negative values sound deeper and positive values sound brighter."
+  },
+  {
+   "id": 3,
+   "path": "velocity",
+   "name": "Velocity",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 1.0,
+   "min": 0.5,
+   "max": 2.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Scales consonant speed; higher values shorten consonants and make articulation crisper."
+  },
+  {
+   "id": 4,
+   "path": "breathiness",
+   "name": "Breathiness",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 0.0,
+   "min": -1.0,
+   "max": 1.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Offsets breathiness variance when supported by the loaded voicebank."
+  },
+  {
+   "id": 5,
+   "path": "tension",
+   "name": "Tension",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 0.0,
+   "min": -1.0,
+   "max": 1.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Offsets vocal tension variance when supported by the loaded voicebank."
+  },
+  {
+   "id": 6,
+   "path": "energy",
+   "name": "Energy",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 0.0,
+   "min": -1.0,
+   "max": 1.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Offsets acoustic energy variance when supported by the loaded voicebank."
+  },
+  {
+   "id": 7,
+   "path": "voicing",
+   "name": "Voicing",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 0.0,
+   "min": -1.0,
+   "max": 1.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Offsets voicing variance when supported by the loaded voicebank."
+  },
+  {
+   "id": 8,
+   "path": "steps",
+   "name": "Diffusion Steps",
+   "unit_id": 0,
+   "type": "int",
+   "unit": "none",
+   "default": 20,
+   "min": 1,
+   "max": 100,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "step",
+   "automation": "none",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Number of diffusion or flow-matching inference steps; higher values improve detail at the cost of render time."
+  },
+  {
+   "id": 9,
+   "path": "depth",
+   "name": "Diffusion Depth",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 1.0,
+   "min": 0.0,
+   "max": 1.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "step",
+   "automation": "none",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Shallow diffusion depth for acoustic inference when supported by the voicebank."
+  },
+  {
+   "id": 10,
+   "path": "language",
+   "name": "Language",
+   "unit_id": 0,
+   "type": "enum",
+   "unit": "none",
+   "default": "auto",
+   "min": null,
+   "max": null,
+   "enum_values": [
+    "auto",
+    "ja"
+   ],
+   "enum_descriptions": [
+    "Choose language automatically from lyric language tag and voicebank config.",
+    "Use Japanese kana/romaji phonemization."
+   ],
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "step",
+   "automation": "none",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Phonemizer language selection for lyrics."
+  }
+ ],
+ "controllers": [],
+ "note_expressions": [],
+ "articulations": [],
+ "key_switches": [],
+ "physical_ui_mappings": [],
+ "orchestral_articulations": [],
+ "controller_mappings": [],
+ "remote_representations": [],
+ "data_exchange_queues": [],
+ "parameter_aliases": [],
+ "prefetch_support": "never",
+ "max_event_output_per_block": 0,
+ "max_host_requests_per_block": 0,
+ "max_asset_requests_per_block": 0,
+ "max_data_exchange_packets_per_block": 0,
+ "renderer": {
+  "bus_id": 3,
+  "parameters": [
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10
+  ],
+  "control_hz": 100,
+  "timeout_ms": 120000,
+  "phonemes": true
+ },
+ "state_targets": [
+  "song"
+ ],
+ "state_schema": {
+  "song": [
+   {
+    "path": "voicebank",
+    "type": "file",
+    "description": "Selected OpenUtau DiffSinger voicebank archive in the voicebanks slot.",
+    "min": null,
+    "max": null,
+    "values": null,
+    "required": false
+   },
+   {
+    "path": "vocoder",
+    "type": "file",
+    "description": "Optional external vocoder file in the vocoders slot. Uses the voicebank's bundled vocoder when omitted.",
+    "min": null,
+    "max": null,
+    "values": null,
+    "required": false
+   },
+   {
+    "path": "speaker",
+    "type": "string",
+    "description": "Selected speaker name for multi-speaker voicebanks.",
+    "min": null,
+    "max": null,
+    "values": null,
+    "required": false
+   },
+   {
+    "path": "seed",
+    "type": "int",
+    "description": "Base random seed for deterministic diffusion noise.",
+    "min": 0.0,
+    "max": 2147483647.0,
+    "values": null,
+    "required": false
+   }
+  ],
+  "user": []
+ },
+ "file_slots": [
+  {
+   "id": "voicebanks",
+   "name": "Voicebanks",
+   "description": "OpenUtau DiffSinger voicebank archive (.zip or .ouvb).",
+   "extensions": [
+    "zip",
+    "ouvb"
+   ],
+   "max_count": 16,
+   "max_bytes": 1073741824,
+   "required": true,
+   "terms_url": null
+  },
+  {
+   "id": "vocoders",
+   "name": "Vocoders",
+   "description": "Optional external NSF-HiFiGAN vocoder (.zip or .onnx) when the voicebank does not bundle one.",
+   "extensions": [
+    "zip",
+    "onnx"
+   ],
+   "max_count": 8,
+   "max_bytes": 536870912,
+   "required": false,
+   "terms_url": null
+  }
+ ],
+ "commands": [
+  {
+   "id": "choose_voicebank",
+   "name": "Choose voicebank",
+   "description": "Selects an OpenUtau DiffSinger voicebank from the voicebanks slot.",
+   "parameters": [
+    {
+     "name": "voicebanks",
+     "type": "files"
+    }
+   ],
+   "result": "none",
+   "timeout_ms": 5000
+  },
+  {
+   "id": "choose_speaker",
+   "name": "Choose speaker",
+   "description": "Inspects the selected voicebank and lets you pick a speaker.",
+   "parameters": [
+    {
+     "name": "voicebanks",
+     "type": "files"
+    }
+   ],
+   "result": "none",
+   "timeout_ms": 5000
+  },
+  {
+   "id": "choose_vocoder",
+   "name": "Choose vocoder",
+   "description": "Selects an external vocoder from the vocoders slot, or reverts to the voicebank's bundled vocoder.",
+   "parameters": [
+    {
+     "name": "vocoders",
+     "type": "files"
+    }
+   ],
+   "result": "none",
+   "timeout_ms": 5000
+  },
+  {
+   "id": "inspect_voicebank",
+   "name": "Inspect voicebank",
+   "description": "Lists metadata of the voicebanks registered in the voicebanks slot.",
+   "parameters": [
+    {
+     "name": "voicebanks",
+     "type": "files"
+    }
+   ],
+   "result": "choices",
+   "timeout_ms": 5000
+  }
+ ]
+}

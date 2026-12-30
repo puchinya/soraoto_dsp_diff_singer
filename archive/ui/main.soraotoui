@@ -1,0 +1,55 @@
+ui DiffSinger {
+  use plugin
+  size { width: 520  min_width: 340 }
+  text {
+    ja {
+      voicebanks: "音源 (.zip / .ouvb)"
+      vocoders: "外部ボコーダ (.zip / .onnx)"
+      empty_voicebanks: "OpenUtau 形式の DiffSinger 音源 (.zip / .ouvb) を追加してください。WebGPU 対応ブラウザが必要です。"
+      choose_voicebank: "音源を選ぶ"
+      choose_speaker: "話者を選ぶ"
+      choose_vocoder: "ボコーダを選ぶ"
+      tab_voice: "基本"
+      tab_expression: "表現"
+    }
+    en {
+      voicebanks: "Voicebanks (.zip / .ouvb)"
+      vocoders: "External Vocoders (.zip / .onnx)"
+      empty_voicebanks: "Add an OpenUtau DiffSinger voicebank (.zip or .ouvb). A WebGPU-capable browser is required."
+      choose_voicebank: "Choose Voicebank"
+      choose_speaker: "Choose Speaker"
+      choose_vocoder: "Choose Vocoder"
+      tab_voice: "Voice"
+      tab_expression: "Expression"
+    }
+  }
+  state tab: [voice, expression]
+
+  column {
+    gap: 12  padding: 12
+    files voicebanks { label: @voicebanks }
+    when empty(voicebanks) { note @empty_voicebanks { kind: info } }
+    when not empty(voicebanks) {
+      row {
+        gap: 8
+        button { label: @choose_voicebank  run: choose_voicebank(voicebanks) }
+        button { label: @choose_speaker  run: choose_speaker(voicebanks) }
+      }
+    }
+    files vocoders { label: @vocoders }
+    when not empty(vocoders) {
+      button { label: @choose_vocoder  run: choose_vocoder(vocoders) }
+    }
+    tabs $tab {
+      voice {
+        title: @tab_voice
+        row { gap: 12  knob level  knob gender  knob velocity  knob depth }
+        row { gap: 12  select language  number steps }
+      }
+      expression {
+        title: @tab_expression
+        row { gap: 12  knob breathiness  knob tension  knob energy  knob voicing }
+      }
+    }
+  }
+}

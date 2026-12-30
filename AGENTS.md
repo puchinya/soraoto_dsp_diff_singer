@@ -1,0 +1,39 @@
+# Repository Agent Workflow
+
+This is the shared repository entry point for AI agents, including Codex and Claude Code. `CLAUDE.md` is only the Claude Code router and must defer to this file for shared rules.
+
+Use `rtk` before shell commands. Use `rtk gh` for GitHub operations and `rtk git` for local Git operations.
+
+## Scope and authority
+
+`soraoto_dsp_diff_singer` builds the WebGPU-based DiffSinger singing synthesis plugin (`.soraotoplug`) for [soraotoDSL](https://github.com/puchinya/soraoto_dsl).
+
+- Start documentation lookup at [`docs/README.md`](docs/README.md).
+- [`docs/specs/diff-singer-spec.md`](docs/specs/diff-singer-spec.md) owns the normative product contract (WHAT) of this plugin. It cannot redefine the shared soraotoDSL language or Plugin ABI 1.0, which are owned by `soraoto_dsl` (`docs/specs/soraotoDSL/`).
+- [`docs/design/diff-singer-design.md`](docs/design/diff-singer-design.md) owns the implementation architecture and engineering decisions (HOW).
+- Source code (`src/`, `renderer/src/`) is the implementation, and tests (`tests/`, Rust unit tests, `soraoto_abi_check.py`) are executable evidence.
+
+## Documents and versions
+
+- Keep only the latest specification and design. Edit them in place; do not add `-v2`, amendment, or review files.
+- Put no version number in the filename of a specification, design, source, test, or data file.
+- The plugin's version is its crate `version` in `Cargo.toml` only.
+- The product is unreleased: write no compatibility code, legacy shims, or migration steps unless required by the DiffSinger voicebank format defined in the spec.
+- Write Markdown documents in Japanese. Files for AI agents (`AGENTS.md`, `CLAUDE.md`) stay in English.
+
+## Wording and terms
+
+Follow the same terminology and Japanese wording rules as `soraoto_dsl`:
+
+- Use established DAW terms (Logic Pro official user guide first) in UI strings, messages, and guides.
+- Write コンピューター (never PC), デバイス, スマートフォン (never スマホ), and product terms (接続 / 切断 / 使用する, etc.).
+- Do not bundle copyrighted voicebank weights or vocoder weights into this repository or the built `.soraotoplug`.
+
+## Engineering rules
+
+- **Plugin ABI 1.0 compliance:** `plugin.wasm` must be a `no_std`, position-independent (`dylink.0`), `simd128` + `shared-memory` Core Wasm module that passes `soraoto_abi_check.py` (static and dynamic checks).
+- **Renderer isolation (§31.16):** `/renderer/main.js` must be a single self-contained ES module with no external `import` statements and no network access. It loads packaged binaries only via `host.read()` and user files only via `host.file()`.
+- **WebGPU required:** The renderer assumes WebGPU (`navigator.gpu`). Do not add silent CPU inference fallback when WebGPU is unavailable; return an explicit, actionable error instead.
+- **Keep `plugin.wasm` lightweight:** Never load full voicebank archives or `.onnx` weights into WASM memory. Inspect ZIP metadata via `asset_read` streaming only.
+- **Verification:** Run focused verification covering Rust tests, ABI check, renderer unit tests, and WebGPU browser tests as applicable. Report each check as PASS, FAIL, NOT RUN, or BLOCKED with the command and result.
+- After any branch switch, clear stale Cargo build artifacts before building or testing.

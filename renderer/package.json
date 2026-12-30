@@ -1,0 +1,22 @@
+{
+  "name": "soraoto-dsp-diff-singer-renderer",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build:renderer": "node ../scripts/bundle-renderer.ts",
+    "test": "vitest run",
+    "test:webgpu": "node ../tests/e2e/webgpu-poc.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.21.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

@@ -1,0 +1,168 @@
+# DiffSinger プラグイン設計
+
+- 仕様: [`../specs/diff-singer-spec.md`](../specs/diff-singer-spec.md)
+- 関連 Issue: [puchinya/soraoto_dsl#225](https://github.com/puchinya/soraoto_dsl/issues/225)
+- 状態: 承認済み方針に基づく初版設計
+
+この文書は、DiffSinger プラグインを実現するための内部構造・技術選定・処理手順（HOW）を記録する。
+
+---
+
+## 1. 全体構成とモジュール責務
+
+```text
+soraoto_dsp_diff_singer/
+├── Cargo.toml                  plugin.wasm (no_std, cdylib, PIC, simd128, shared-memory)
+├── rust-toolchain.toml         nightly-2026-12-20 (soraoto_dsl と同一固定)
+├── build.rs                    soraoto-plugin-build で descriptor / archive を埋め込み
+├── descriptor.json             PluginDescriptorV1
+├── archive/
+│   ├── ui/main.soraotoui       専用 GUI
+│   └── docs/guide.md           人と AI 向けの使い方 (§70.12)
+├── src/
+│   ├── lib.rs                  Plugin 実装 (processor / editor)
+│   ├── state.rs                song ステートの CBOR 読み書き・検査
+│   └── zip_inspect.rs          asset_read によるストリーミング ZIP/YAML 検査
+├── renderer/
+│   ├── package.json            onnxruntime-web / esbuild / vitest / @playwright/test
+│   └── src/
+│       ├── main.ts             §31.16 エントリ (create / render)
+│       ├── webgpu.ts           WebGPU 検査 + ORT WebGPU EP 初期化・セッションキャッシュ
+│       ├── zip.ts              Blob ベースのオンデマンド ZIP 展開
+│       ├── voicebank.ts        dsconfig.yaml / character.yaml / 話者・辞書読み込み
+│       ├── phonemizer/
+│       │   ├── index.ts        言語判定・音素化エントリ
+│       │   ├── dictionary.ts   dsdict-*.yaml / dictionary.txt パーサ
+│       │   └── ja.ts           日本語かな・ローマ字・メリスマ・AP/SP 処理
+│       ├── pipeline/
+│       │   ├── index.ts        パイプライン制御・進捗・キャンセル
+│       │   ├── timing.ts       Duration 推論 + phoneme_offsets 適用 + phonemes 生成
+│       │   ├── pitch.ts        Pitch 推論 + pitch_curve 適用
+│       │   ├── variance.ts     Variance 推論 + パラメータ曲線適用
+│       │   ├── acoustic.ts     Acoustic 推論 (Diffusion / Rectified Flow)
+│       │   └── vocoder.ts      NSF-HiFiGAN 推論 + リサンプル
+│       ├── rng.ts              決定的 PRNG・ONNX Random ノードシード固定
+│       └── resample.ts         Windowed-Sinc リサンプラ
+├── scripts/
+│   └── build.ts                plugin.wasm + renderer/main.js + ort.wasm → dist/diff-singer.soraotoplug
+└── tests/
+    └── e2e/                    Playwright WebGPU ブラウザ試験
+```
+
+---
+
+## 2. `plugin.wasm`（Rust `no_std`）の設計
+
+### 2.1 `processor` の軽量化
+- 音声合成自体は Dedicated Worker 側の `/renderer/main.js` が担い、共有メモリ経由で `rendered` 入力バス（ID `3`）へ届く。
+- `plugin.wasm` の `process()` は `rendered` 入力バスを読み、`level` パラメータ（線形補間）を乗算して `main` 出力バス（ID `2`）へ書くだけにする。
+- オーディオ計算中は一切の確保・ファイルアクセス・待機を行わず、`can_sleep()` は常に `true` を返す。
+
+### 2.2 `editor` によるストリーミング ZIP 検査（`zip_inspect.rs`）
+- DiffSinger 音源（`.zip` / `.ouvb`）は数百 MiB に及ぶため、WASM のインスタンスメモリへ全体を読み込んではならない。
+- `host::Asset::open(uri)` と `size()` / `read(offset, buf)` を使い、以下の手順で軽量検査する：
+  1. ファイル末尾の最大 65,557 バイトだけを読み、EOCD（End of Central Directory）を特定する。
+  2. Central Directory エントリを走査し、`character.yaml`、`character.txt`、`dsconfig.yaml`、`*.emb` の存在・位置だけを取得する。
+  3. 非圧縮（method 0）の小ファイル（64 KiB 以下）はそのまま読み込み、Deflate（method 8）のテキスト設定ファイルは `no_std` の固定バッファ展開（または必要最小限の展開）で話者名・音源名を抽出する。
+- これにより、固定の数百 KiB の作業領域だけで 1 GiB 級の音源アーカイブを検査できる。
+
+### 2.3 動的選択 UI の仕組み
+- `soraoto-plugin-build` は `int` / `float` / `bool` / `enum` パラメータをサポートし、動的な文字列一覧の選択にはコマンド＋`show_menu` アクション（§70.8）を使う。
+- `choose_voicebank` / `choose_speaker` / `choose_vocoder` コマンドが候補一覧を `show_menu` で返し、Host から返る `menu` イベント（`UiEventV1`）で `song` ステートと `slot_files` を更新し、`state_changed` を通知する。
+- 候補が 1 件のみの場合はメニューを出さず即座に選択する。
+
+---
+
+## 3. WebGPU 推論ランタイム設計（`onnxruntime-web`）
+
+### 3.1 選定理由
+- OpenUtau DiffSinger 音源は、コミュニティ製を含め多様なニューラルネットワーク構成（WaveNet / ConvNeXt / LynxNet / Shallow Diffusion / Rectified Flow / NSF-HiFiGAN / PcNSF-HiFiGAN）の ONNX ファイルとして配布されている。
+- `onnxruntime-web` の WebGPU Execution Provider（JSEP）を使うことで、既存 `.onnx` 音源を変換なしでそのまま実行できる。
+
+### 3.2 §31.16 制約（単一 ES モジュール・通信禁止・Blob Worker）への適合
+- `engine/host/renderer.worker.ts` は `/renderer/main.js` を Blob URL として `import()` する。
+- 通常の `onnxruntime-web` は外部 `.mjs` の動的 `import()` と `.wasm` の `fetch()` を行うため、以下の構成で完全にパッケージ内完結させる：
+  1. `esbuild` で `onnxruntime-web/webgpu` の JS 本体と JSEP JS グルーを `/renderer/main.js` へ単一バンドルする。
+  2. `ort-wasm-simd-threaded.jsep.wasm` を `.soraotoplug` 内の `/renderer/ort-wasm-simd-threaded.jsep.wasm` に Deflate 圧縮で同梱する（圧縮後約 7–9 MiB）。
+  3. 起動時に `host.read("renderer/ort-wasm-simd-threaded.jsep.wasm")` でバイト列を取得し、`ort.env.wasm.wasmBinary` へ直接渡す。
+  4. `ort.env.wasm.numThreads = 1`、`ort.env.wasm.proxy = false` とし、Blob Worker 内部からの不要なサブ Worker 生成を抑止する。
+  5. 実行プロバイダは `executionProviders: ["webgpu"]` を指定する。
+
+### 3.3 WebGPU 必須チェック
+- `create(host)` 起動時に `navigator.gpu` の存在と `await navigator.gpu.requestAdapter()` を検査する。
+- いずれかが利用不可の場合は即座に例外を投げ、Web Player の合成エラー表示へ理由を伝える（CPU フォールバックは行わない）。
+
+### 3.4 セッションキャッシュとメモリ管理
+- `InferenceSession` は `(voicebankKey, vocoderKey)` ごとに Worker 内でキャッシュする。
+- 音源が切り替わったときは古いセッションを `release()` してから新しいセッションを構築し、GPU VRAM の枯渇を防ぐ。
+- 推論に使った一時 `Tensor` は各ステージ完了時に確実に `dispose()` する。
+
+---
+
+## 4. DiffSinger 合成パイプラインの詳細
+
+### 4.1 音源アーカイブ読み込み（`zip.ts` / `voicebank.ts`）
+- `host.file("voicebanks", state.voicebank)` から `Blob` を受け取る。
+- `Blob.slice()` で EOCD と Central Directory だけを読み込み、各エントリ（`.yaml`, `.txt`, `.json`, `.onnx`, `.emb`）は必要時にのみ `slice()` ＋ `DecompressionStream("deflate-raw")` で展開する。
+- ルート直下に単一フォルダのみがある ZIP（例: `MySinger/dsconfig.yaml`）は自動的にプレフィックスを剥がして正規化する。
+
+### 4.2 日本語音素化（`phonemizer/ja.ts`）
+1. 歌詞の読み文字列を Unicode NFC 正規化し、カタカナ→ひらがな統一および小書き文字（`きゃ`、`しゅ`、`ふぁ` 等）の結合を行う。
+2. 音源の辞書（`dsdict-ja.yaml` / `dictionary.txt`）を参照し、最長一致で音素列へ変換する。
+3. 辞書にない場合は標準的な日本語 CV/VCV 音素分解（ローマ字変換経由）へフォールバックし、音源の `phonemes.json` / `phonemes.txt` に存在するトークンへマッピングする。
+4. 音符間の休符には `SP`、ブレス指定やフレーズ先頭・末尾の吸気には `AP`（音源辞書に存在する場合）を挿入する。
+5. メリスマ（`lyric.index > 0`）は直前音符の末尾母音を延長音素として接続する。
+
+### 4.3 推論ステージとフレーム座標
+- ボコーダの `sample_rate`（通常 44,100 Hz）と `hop_size`（通常 512）からフレームレート `frame_hz = vocoder_sr / hop_size` を定める。
+- 各ステージの入出力テンソル名は、OpenUtau DiffSinger v2 の標準仕様と各モデルの `session.inputNames` / `session.outputNames` イントロスペクションを組み合わせて動的に適応する：
+  1. **Linguistic + Duration (`linguistic.onnx` + `dur.onnx`)**
+     - 入力: `tokens`, `word_div`, `word_dur`, `languages`（多言語モデル時）, `spk_embed`（マルチ話者時）
+     - 出力: `ph_dur`（秒） → 既定の音素境界 (`base_start`, `base_end`) を算出。
+     - ここで `request.notes[].phonemes` の `offset`（サンプル単位）を適用し、順序保持・最小 1 サンプル長・先行子音の `lead` を確定し、調整後 `ph_dur` を次段へ渡す。
+  2. **Pitch (`pitch.onnx`)**
+     - 入力: `encoder_out` / `ph_dur` / `note_midi` / `note_rest` / `note_dur` / `pitch` / `expr` / `retake` / `steps`
+     - 出力: `f0_pred`（フレーム単位の MIDI 音高または Hz）
+     - `note.curves` の `expression: 1`（半音相対ピッチベンド）をフレーム単位へ補間し、`f0` に加算反映する。
+  3. **Variance (`variance.onnx`, 任意)**
+     - 入力: `encoder_out` / `ph_dur` / `pitch` / `retake` / `steps` / 各既定カーブ
+     - 出力: `energy_pred`, `breathiness_pred`, `voicing_pred`, `tension_pred` 等
+     - `request.parameters`（`control_hz = 100`）のオフセットをフレームレートへ線形補間して加算し、音源の有効範囲へクリップする。
+  4. **Acoustic (`acoustic.onnx`)**
+     - 入力: `tokens`, `durations`（フレーム数）, `f0`（Hz）, `gender`, `velocity`, バリアンス埋め込み, `spk_embed`, `steps` / `speedup`, `depth`
+     - 出力: `mel` (`[1, T, num_mel_bins]`)
+  5. **Vocoder (`vocoder.onnx`) → リサンプル**
+     - 入力: `mel`, `f0`
+     - 出力: `waveform` (`[1, N]`, `vocoder_sr`)
+     - `vocoder_sr !== request.sample_rate` の場合、Windowed-Sinc（Kaiser 窓）リサンプラで `request.sample_rate` へ変換し、`Float32Array` 1 チャンネルと `lead`・`phonemes` を返す。
+
+### 4.4 拡散ノイズの決定性対策（`rng.ts`）
+- `request` の正規化 JSON と `state.seed` から 32 bit 決定性シード（FNV-1a / SHA-256 先頭 4 バイト）を生成する。
+- ONNX グラフ内に `RandomNormal` / `RandomNormalLike` ノードが存在し `seed` 属性が未設定の場合、推論セッション生成前または外部ノイズ入力として決定性シードを注入する（PoC で実モデル構造を確認して最適方式を確定する）。
+
+---
+
+## 5. `soraoto_dsl` との統合設計
+
+### 5.1 信頼境界とオンデマンド取得
+- §31.16 により、`renderer` を持つ `.soraotoplug` は `soraoto_dsl` の `catalog.json` に SHA-256 を記載した標準プラグインとしてのみ実行できる。
+- `diff-singer.soraotoplug` は約 8–10 MiB になるため、`soraoto_dsl` 側では以下を行う：
+  - `CatalogEntry.file` に `lazy?: true`（任意）を導入し、`Plugins.stock()` および `sw.ts` の初回プリキャッシュ対象から外す。
+  - 曲が `DiffSinger` を使用した初回のみ `Plugins.standard("diff-singer")` が `.soraotoplug` をダウンロードし、SHA-256 検証後に IndexedDB の `bodies` へキャッシュする。
+- 開発時は `../soraoto_dsp_diff_singer/dist/diff-singer.soraotoplug`（または環境変数指定）を `soraoto_dsl/engine/build.ts` が取り込み、`catalog.json` と `web-player` の配信パス（`wasm/plugins/dsp/diff-singer/plugin.soraotoplug`）へ配置する。リリース時は `soraoto_dsp_diff_singer` の Release 成果物を SHA-256 固定で取り込む。
+
+### 5.2 クレート依存
+- 開発時は `Cargo.toml` で `../soraoto_dsl/engine/crates/soraoto-plugin-{abi,sdk,build}` および `soraoto-dsp` をパス参照する。
+- 将来の単独 CI 用に、Git URL 依存とローカル `.cargo/config.toml` の `[patch]` へ切り替え可能な構造を保つ。
+
+---
+
+## 6. 検証計画
+
+| 層 | ツール / 場所 | 検証内容 |
+|---|---|---|
+| Rust 単体 | `cargo test` (`soraoto-plugin-sdk/testing`) | ステート往復、不正ステート拒否、ZIP メタデータ検査、コマンド・メニュー動作、`rendered` バス＋`level` 処理 |
+| ABI 適合 | `../soraoto_dsl/tools/soraoto-abi/soraoto_abi_check.py` | 静的検査＋`wasmtime` 動的検査（`dylink.0`, `simd128`, `shared-memory`, 非可変静的領域, ライフサイクル） |
+| GUI 検査 | `../soraoto_dsl/engine/ui/screen.ts` (`readScreen`) | `archive/ui/main.soraotoui` の構文・型・プロフィール整合 |
+| Renderer 単体 | `vitest` | ZIP オンデマンド展開、日本語音素化、メリスマ、`phoneme_offsets` 制約、曲線リサンプル、Sinc リサンプラ、WebGPU 非対応エラー |
+| WebGPU E2E | Playwright (Chromium WebGPU 有効) | Blob URL Dedicated Worker＋COOP/COEP＋通信遮断下で `onnxruntime-web` WebGPU EP が実 ONNX モデルを推論し有限 PCM と `phonemes` を返すこと |

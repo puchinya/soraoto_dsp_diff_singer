@@ -1,0 +1,24 @@
+[package]
+name = "soraoto-dsp-diff-singer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+soraoto-dsp = { path = "../soraoto_dsl/engine/crates/soraoto-dsp" }
+soraoto-plugin-sdk = { path = "../soraoto_dsl/engine/crates/soraoto-plugin-sdk" }
+
+[build-dependencies]
+soraoto-plugin-build = { path = "../soraoto_dsl/engine/crates/soraoto-plugin-build" }
+
+[dev-dependencies]
+soraoto-plugin-sdk = { path = "../soraoto_dsl/engine/crates/soraoto-plugin-sdk", features = ["testing"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
