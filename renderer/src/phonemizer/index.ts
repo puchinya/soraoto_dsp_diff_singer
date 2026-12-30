@@ -25,10 +25,12 @@ export interface PhraseSequence {
   tokenNote: Int32Array;
   /** Index of the phoneme within its note (0..k-1), or -1 for rests. */
   tokenIndexInNote: Int32Array;
-  /** OpenUtau word_div: number of phonemes per word/rest segment. */
+  /** OpenUtau word_div: number of phonemes per word/rest segment (OpenUtau [SP,C0],[V0,C1],... grouping for dsdur). */
   wordDiv: BigInt64Array;
-  /** OpenUtau word_dur: duration of each word/rest segment in frames. */
+  /** OpenUtau word_dur: duration of each word/rest segment in frames (cumulative rounded for dsdur). */
   wordDurFrames: BigInt64Array;
+  /** OpenUtau ph_midi per token (matching word's note MIDI for dsdur). */
+  phMidi: BigInt64Array;
   /** Note MIDI pitch per word/rest segment. */
   noteMidi: Float32Array;
   /** True for rest segments (SP/AP). */
@@ -39,7 +41,7 @@ export interface PhraseSequence {
   wordStartSec: Float32Array;
 }
 
-const DEFAULT_PAD_SEC = 0.15;
+const DEFAULT_PAD_SEC = 0.5;
 
 function langIdForToken(token: string, defaultLangId: number, languages: ReadonlyMap<string, number>): number {
   if (token === "SP" || token === "AP" || token === "cl" || token === "vf" || token === "wh" || token === "hh") {
@@ -88,58 +90,113 @@ export function buildPhraseSequence(
     notePhonemes.push({ noteIndex: i, phonemes: phs, consonantCount });
   }
 
+  interface DurWord {
+    tokens: string[];
+    tokenNote: number[];
+    tokenIndex: number[];
+    startSec: number;
+    endSec: number;
+    midi: number;
+    rest: boolean;
+  }
+
+  // OpenUtau DiffSinger dsdur grouping (DiffSingerBasePhonemizer.ProcessWord):
+  // Leading consonants of note i attach to the previous word ([SP, C0], [V0, C1], [V1, C2], ...),
+  // so every non-rest word starts on the note's vowel onset and spans to the next note's onset (or rest).
+  const words: DurWord[] = [];
+  if (notes.length > 0) {
+    const firstStartSec = notes[0].start / sampleRate;
+    words.push({
+      tokens: [spToken],
+      tokenNote: [-1],
+      tokenIndex: [-1],
+      startSec: firstStartSec - DEFAULT_PAD_SEC,
+      endSec: firstStartSec,
+      midi: notes[0].pitch,
+      rest: true,
+    });
+  }
+
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    const startSec = n.start / sampleRate;
+    const endSec = Math.max(startSec + 1 / frameHz, n.end / sampleRate);
+    const { phonemes: phs, consonantCount } = notePhonemes[i];
+
+    // If there was a rest gap after the previous note, create a rest word before note i so note i's consonants attach to it.
+    if (i > 0) {
+      const prev = words[words.length - 1];
+      const gap = startSec - prev.endSec;
+      if (gap > 0.015) {
+        words.push({
+          tokens: [spToken],
+          tokenNote: [-1],
+          tokenIndex: [-1],
+          startSec: prev.endSec,
+          endSec: startSec,
+          midi: n.pitch,
+          rest: true,
+        });
+      } else {
+        // Contiguous notes: previous word spans seamlessly up to this note's vowel onset.
+        prev.endSec = Math.max(prev.startSec + 1 / frameHz, startSec);
+      }
+    }
+
+    // Attach note i's leading consonants to the preceding word (leading SP, previous vowel word, or inter-note SP).
+    const prevWord = words[words.length - 1];
+    for (let k = 0; k < consonantCount; k++) {
+      prevWord.tokens.push(phs[k]);
+      prevWord.tokenNote.push(i);
+      prevWord.tokenIndex.push(k);
+    }
+
+    // Create note i's own word starting with its nucleus vowel(s).
+    const vowelTokens: string[] = [];
+    const vowelNotes: number[] = [];
+    const vowelIdx: number[] = [];
+    for (let k = consonantCount; k < phs.length; k++) {
+      vowelTokens.push(phs[k]);
+      vowelNotes.push(i);
+      vowelIdx.push(k);
+    }
+    words.push({
+      tokens: vowelTokens,
+      tokenNote: vowelNotes,
+      tokenIndex: vowelIdx,
+      startSec,
+      endSec,
+      midi: n.pitch,
+      rest: false,
+    });
+  }
+
+  // Note: OpenUtau DiffSingerBasePhonemizer does NOT include a trailing SP in dsdur inputs;
+  // trailing SP padding is added after duration prediction in resolveTiming (matching PaddedSegments).
+
   const tokens: string[] = [];
   const tokenNoteList: number[] = [];
   const tokenIndexList: number[] = [];
+  const phMidiList: bigint[] = [];
   const wordDivList: number[] = [];
   const wordDurSecList: number[] = [];
   const wordStartSecList: number[] = [];
   const noteMidiList: number[] = [];
   const noteRestList: number[] = [];
 
-  const pushRest = (startSec: number, durSec: number, midi: number) => {
-    const d = Math.max(1 / frameHz, durSec);
-    tokens.push(spToken);
-    tokenNoteList.push(-1);
-    tokenIndexList.push(-1);
-    wordDivList.push(1);
-    wordDurSecList.push(d);
-    wordStartSecList.push(startSec);
-    noteMidiList.push(midi);
-    noteRestList.push(1);
-  };
-
-  if (notes.length > 0) {
-    pushRest(-DEFAULT_PAD_SEC, DEFAULT_PAD_SEC, notes[0].pitch);
-  }
-
-  let cursorSec = 0;
-  for (let i = 0; i < notes.length; i++) {
-    const n = notes[i];
-    const startSec = n.start / sampleRate;
-    const endSec = Math.max(startSec + 1 / frameHz, n.end / sampleRate);
-    const gap = startSec - cursorSec;
-    if (i > 0 && gap > 0.015) {
-      pushRest(cursorSec, gap, n.pitch);
+  for (const w of words) {
+    const durSec = Math.max(1 / frameHz, w.endSec - w.startSec);
+    for (let k = 0; k < w.tokens.length; k++) {
+      tokens.push(w.tokens[k]);
+      tokenNoteList.push(w.tokenNote[k]);
+      tokenIndexList.push(w.tokenIndex[k]);
+      phMidiList.push(BigInt(Math.round(w.midi)));
     }
-    const effectiveStart = i > 0 && gap <= 0.015 ? cursorSec : startSec;
-    const durSec = Math.max(1 / frameHz, endSec - effectiveStart);
-    const phs = notePhonemes[i].phonemes;
-    for (let k = 0; k < phs.length; k++) {
-      tokens.push(phs[k]);
-      tokenNoteList.push(i);
-      tokenIndexList.push(k);
-    }
-    wordDivList.push(phs.length);
+    wordDivList.push(w.tokens.length);
     wordDurSecList.push(durSec);
-    wordStartSecList.push(effectiveStart);
-    noteMidiList.push(n.pitch);
-    noteRestList.push(0);
-    cursorSec = effectiveStart + durSec;
-  }
-
-  if (notes.length > 0) {
-    pushRest(cursorSec, DEFAULT_PAD_SEC, notes.at(-1)!.pitch);
+    wordStartSecList.push(w.startSec);
+    noteMidiList.push(w.midi);
+    noteRestList.push(w.rest ? 1 : 0);
   }
 
   const tokenIds = new BigInt64Array(tokens.length);
@@ -151,9 +208,15 @@ export function buildPhraseSequence(
     languageIds[i] = BigInt(langIdForToken(tokens[i], jaLangId, vb.languages));
   }
 
+  // OpenUtau DurationsMsToFrames cumulative rounding so word_dur budgets match training data.
   const wordDurFrames = new BigInt64Array(wordDurSecList.length);
+  let cumSec = 0;
+  let prevCumFrames = 0;
   for (let i = 0; i < wordDurSecList.length; i++) {
-    wordDurFrames[i] = BigInt(Math.max(1, Math.round(wordDurSecList[i] * frameHz)));
+    cumSec += wordDurSecList[i];
+    const nextCumFrames = Math.max(prevCumFrames + 1, Math.round(cumSec * frameHz));
+    wordDurFrames[i] = BigInt(nextCumFrames - prevCumFrames);
+    prevCumFrames = nextCumFrames;
   }
 
   return {
@@ -166,6 +229,7 @@ export function buildPhraseSequence(
     tokenIndexInNote: Int32Array.from(tokenIndexList),
     wordDiv: BigInt64Array.from(wordDivList.map(BigInt)),
     wordDurFrames,
+    phMidi: BigInt64Array.from(phMidiList),
     noteMidi: Float32Array.from(noteMidiList),
     noteRest: Uint8Array.from(noteRestList),
     wordDurSec: Float32Array.from(wordDurSecList),

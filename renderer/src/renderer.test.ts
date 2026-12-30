@@ -181,14 +181,38 @@ describe("Japanese phonemizer & timing", () => {
       curves: [],
     }));
     const seq = buildPhraseSequence(gated, sr, frameHz, vb);
-    // buildPhraseSequence initially inserted SPs for the 50 ms gaps...
-    expect(seq.tokens.filter((t) => t === "SP").length).toBe(4);
+    // buildPhraseSequence omits trailing SP (OpenUtau dsdur format) and inserts SPs for 50 ms gaps (leading + 2 gaps = 3)
+    expect(seq.tokens.filter((t) => t === "SP").length).toBe(3);
     const durs = defaultTokenDurations(seq, 1.0);
     const resolved = resolveTiming(gated, seq, durs, sr, frameHz, 3 * 24000);
-    // ...but resolveTiming prunes collapsed internal SPs, leaving only leading & trailing SP!
+    // ...but resolveTiming prunes collapsed internal SPs, leaving only leading & trailing SP,
+    // and groups wordDiv in OpenUtau PaddedWordDivAndDur order ([SP,s], [a,k], [u,r], [a], [SP])!
     expect(resolved.tokens).toEqual(["SP", "s", "a", "k", "u", "r", "a", "SP"]);
-    expect(resolved.wordDiv).toEqual(BigInt64Array.from([1n, 2n, 2n, 2n, 1n]));
+    expect(resolved.wordDiv).toEqual(BigInt64Array.from([2n, 2n, 2n, 1n, 1n]));
     expect(resolved.wordDurFrames.reduce((a, b) => a + b, 0n)).toBe(BigInt(resolved.totalFrames));
+    expect(resolved.noteDurFrames.reduce((a, b) => a + b, 0n)).toBe(BigInt(resolved.totalFrames));
+
+    // Contiguous OpenUtau dsdur grouping check ([SP,s], [a,k], [u,r], [a]) + pitch PaddedNoteTimeline alignment
+    const legato: RenderNote[] = lyrics.map((ch, i) => ({
+      start: i * 19200,
+      end: (i + 1) * 19200,
+      pitch: 60 + i * 2,
+      velocity: 0.85,
+      lyric: { surface: ch, reading: ch, language: "ja-JP", index: 0, count: 1, word_after: true, phrase_start: i === 0, phrase_end: i === 2 },
+      phonemes: [],
+      curves: [],
+    }));
+    const legSeq = buildPhraseSequence(legato, sr, frameHz, vb);
+    expect(legSeq.tokens).toEqual(["SP", "s", "a", "k", "u", "r", "a"]);
+    expect(legSeq.wordDiv).toEqual(BigInt64Array.from([2n, 2n, 2n, 1n]));
+    expect(legSeq.phMidi).toEqual(BigInt64Array.from([60n, 60n, 60n, 60n, 62n, 62n, 64n]));
+    const legRes = resolveTiming(legato, legSeq, defaultTokenDurations(legSeq, 1.0), sr, frameHz, 3 * 19200);
+    // PaddedNoteTimeline: head rest (ends at note 0 start = 0s, covering SP + 's'), 3 notes, tail rest
+    expect(Array.from(legRes.noteRest)).toEqual([1, 0, 0, 0, 1]);
+    expect(Array.from(legRes.noteMidi)).toEqual([60, 60, 62, 64, 64]);
+    expect(legRes.noteDurFrames.reduce((a, b) => a + b, 0n)).toBe(BigInt(legRes.totalFrames));
+    const headEndSec = legRes.originSec + Number(legRes.noteDurFrames[0]) / frameHz;
+    expect(Math.abs(headEndSec - 0)).toBeLessThanOrEqual(1 / frameHz);
 
     // 2. Genuine 120 ms rest between vowel-only notes ("あ" -> "い") preserves a single internal SP.
     const restNotes: RenderNote[] = [

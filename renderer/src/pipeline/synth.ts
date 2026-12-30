@@ -175,12 +175,7 @@ export async function synthesizePhrase(
     if (names.has("word_div")) feeds.word_div = new ort.Tensor("int64", seq.wordDiv, [1, numWords]);
     if (names.has("word_dur")) feeds.word_dur = new ort.Tensor("int64", seq.wordDurFrames, [1, numWords]);
     if (names.has("ph_midi")) {
-      const phMidi = new BigInt64Array(numTokens);
-      for (let i = 0; i < numTokens; i++) {
-        const nIdx = seq.tokenNote[i];
-        phMidi[i] = BigInt(Math.round(nIdx >= 0 ? request.notes[nIdx].pitch : seq.noteMidi[0] ?? 60));
-      }
-      feeds.ph_midi = new ort.Tensor("int64", phMidi, [1, numTokens]);
+      feeds.ph_midi = new ort.Tensor("int64", seq.phMidi, [1, numTokens]);
     }
     if (names.has("spk_embed")) {
       const spk = resolveSpeakerEmbed(vb, "dur", request.state?.speaker, numTokens);
@@ -190,11 +185,34 @@ export async function synthesizePhrase(
     const durTensor = pickOutput(res, ["ph_dur_pred", "ph_dur", "durations", "dur"]);
     const raw = durTensor.data as Float32Array;
     if (raw.length === numTokens) {
+      // OpenUtau DiffSingerBasePhonemizer alignment: dur.onnx returns frame durations per token
+      // grouped by [SP, C0], [V0, C1], ...; normalize non-rest words to wordDurSec and scale consonants by velocity.
       predictedDurSec = new Float32Array(numTokens);
-      const looksLikeFrames = raw.some((v) => v > 5);
-      for (let i = 0; i < numTokens; i++) {
-        const v = Number.isFinite(raw[i]) ? Math.max(0.005, raw[i]) : 0.05;
-        predictedDurSec[i] = looksLikeFrames ? v / config.frameHz : v;
+      const velScale = Math.max(0.25, velocityMean);
+      let tok = 0;
+      for (let w = 0; w < numWords; w++) {
+        const div = Number(seq.wordDiv[w]);
+        const wordSpanSec = seq.wordDurSec[w];
+        let rawSum = 0;
+        for (let k = 0; k < div; k++) {
+          const v = Number.isFinite(raw[tok + k]) ? Math.max(0.5, raw[tok + k]) : 4.0;
+          rawSum += v;
+        }
+        for (let k = 0; k < div; k++) {
+          const v = Number.isFinite(raw[tok + k]) ? Math.max(0.5, raw[tok + k]) : 4.0;
+          const nIdx = seq.tokenNote[tok + k];
+          const isCons = nIdx >= 0 && seq.tokenIndexInNote[tok + k] < seq.notePhonemes[nIdx].consonantCount;
+          if (seq.noteRest[w]) {
+            // Leading / inter-note SP word: keep predicted consonant frame duration directly (scaled by velocity).
+            const sec = v / config.frameHz;
+            predictedDurSec[tok + k] = isCons ? sec / velScale : sec;
+          } else {
+            // Vowel+next-consonant word: OpenUtau stretch() scales the group proportionally to wordSpanSec.
+            const sec = (v / Math.max(1e-6, rawSum)) * wordSpanSec;
+            predictedDurSec[tok + k] = isCons ? sec / velScale : sec;
+          }
+        }
+        tok += div;
       }
     }
   }
@@ -240,11 +258,12 @@ export async function synthesizePhrase(
     const pitchEnc = sessions.linguisticPitch ? await runFrameLinguistic(sessions.linguisticPitch) : durEncoderOut;
     const feeds: Record<string, OrtTypes.Tensor> = {};
     const names = new Set(sessions.pitch.inputNames);
+    const numNoteSegs = timing.noteDurFrames.length;
     if (names.has("encoder_out") && pitchEnc) feeds.encoder_out = pitchEnc;
     if (names.has("ph_dur")) feeds.ph_dur = new ort.Tensor("int64", timing.tokenDurFrames, [1, numOutTokens]);
-    if (names.has("note_midi")) feeds.note_midi = new ort.Tensor("float32", timing.noteMidi, [1, numOutWords]);
-    if (names.has("note_rest")) feeds.note_rest = new ort.Tensor("bool", timing.noteRest, [1, numOutWords]);
-    if (names.has("note_dur")) feeds.note_dur = new ort.Tensor("int64", timing.wordDurFrames, [1, numOutWords]);
+    if (names.has("note_midi")) feeds.note_midi = new ort.Tensor("float32", timing.noteMidi, [1, numNoteSegs]);
+    if (names.has("note_rest")) feeds.note_rest = new ort.Tensor("bool", timing.noteRest, [1, numNoteSegs]);
+    if (names.has("note_dur")) feeds.note_dur = new ort.Tensor("int64", timing.noteDurFrames, [1, numNoteSegs]);
     if (names.has("pitch")) feeds.pitch = new ort.Tensor("float32", baseMidi, [1, T]);
     if (names.has("expr")) feeds.expr = new ort.Tensor("float32", new Float32Array(T).fill(1.0), [1, T]);
     if (names.has("retake")) feeds.retake = new ort.Tensor("bool", new Uint8Array(T).fill(1), [1, T]);

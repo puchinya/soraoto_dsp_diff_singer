@@ -13,18 +13,20 @@ export interface ResolvedTiming {
   varianceTokenIds: BigInt64Array;
   /** Final language IDs matching `tokens`. */
   languageIds: BigInt64Array;
-  /** Final word_div matching active words/rests. */
+  /** Final word_div matching OpenUtau PaddedWordDivAndDur ([SP, C0], [V0, C1], ..., [SP]). */
   wordDiv: BigInt64Array;
-  /** Final note MIDI per active word/rest. */
+  /** Final word_dur per active word in vocoder frames; sum(wordDurFrames) === totalFrames. */
+  wordDurFrames: BigInt64Array;
+  /** OpenUtau PaddedNoteTimeline note_dur for pitch.onnx; sum(noteDurFrames) === totalFrames. */
+  noteDurFrames: BigInt64Array;
+  /** OpenUtau PaddedNoteTimeline note_midi for pitch.onnx. */
   noteMidi: Float32Array;
-  /** Final note_rest flag per active word/rest. */
+  /** OpenUtau PaddedNoteTimeline note_rest flag for pitch.onnx. */
   noteRest: Uint8Array;
   /** Adjusted phoneme duration per active token in seconds. */
   tokenDurSec: Float32Array;
   /** Adjusted phoneme duration per active token in vocoder frames (integer >= 1). */
   tokenDurFrames: BigInt64Array;
-  /** Adjusted word/rest duration per active word in vocoder frames; sum(wordDurFrames) === totalFrames. */
-  wordDurFrames: BigInt64Array;
   /** Total vocoder frames across all active tokens. */
   totalFrames: number;
   /** Lead samples at request.sample_rate before phrase t=0. */
@@ -37,9 +39,10 @@ export interface ResolvedTiming {
 
 const DEFAULT_CONSONANT_SEC = 0.065;
 const MAX_LEAD_SEC = 9.5;
+const LEADING_PAD_SEC = 0.15;
 const TRAILING_PAD_SEC = 0.15;
 
-/** Computes default (un-offset) token durations when `dur.onnx` is unavailable or returns raw durations. */
+/** Computes default (un-offset) token durations when `dur.onnx` is unavailable. */
 export function defaultTokenDurations(seq: PhraseSequence, velocityScale = 1.0): Float32Array {
   const out = new Float32Array(seq.tokens.length);
   const consSec = DEFAULT_CONSONANT_SEC / Math.max(0.25, velocityScale);
@@ -47,16 +50,26 @@ export function defaultTokenDurations(seq: PhraseSequence, velocityScale = 1.0):
   for (let w = 0; w < seq.wordDiv.length; w++) {
     const div = Number(seq.wordDiv[w]);
     const dur = seq.wordDurSec[w];
-    if (seq.noteRest[w] || div <= 1) {
-      out[tok] = Math.max(0.01, dur);
-    } else {
-      const noteIdx = seq.tokenNote[tok];
-      const consonants = noteIdx >= 0 ? seq.notePhonemes[noteIdx].consonantCount : div - 1;
-      const eachCons = Math.min(consSec, (dur * 0.6) / Math.max(1, consonants));
-      const vowelDur = Math.max(0.01, dur - eachCons * consonants);
-      for (let k = 0; k < div; k++) {
-        out[tok + k] = k < consonants ? eachCons : vowelDur / Math.max(1, div - consonants);
+    let consSum = 0;
+    const isCons = new Uint8Array(div);
+    for (let k = 0; k < div; k++) {
+      const nIdx = seq.tokenNote[tok + k];
+      const idxInNote = seq.tokenIndexInNote[tok + k];
+      if (nIdx >= 0 && idxInNote < seq.notePhonemes[nIdx].consonantCount) {
+        isCons[k] = 1;
+        consSum++;
       }
+    }
+    const eachCons =
+      consSum > 0
+        ? seq.noteRest[w]
+          ? consSec
+          : Math.min(consSec, (dur * 0.6) / consSum)
+        : 0;
+    const nonConsCount = Math.max(1, div - consSum);
+    const nonConsDur = Math.max(0.01, dur - eachCons * consSum) / nonConsCount;
+    for (let k = 0; k < div; k++) {
+      out[tok + k] = isCons[k] ? eachCons : nonConsDur;
     }
     tok += div;
   }
@@ -91,21 +104,23 @@ export function resolveTiming(
   }
 
   // 1. Place each note's phonemes around its note start (consonants lead before note start).
+  const tokensByNote: number[][] = Array.from({ length: notes.length }, () => []);
+  for (let t = 0; t < seq.tokens.length; t++) {
+    const nIdx = seq.tokenNote[t];
+    if (nIdx >= 0 && nIdx < notes.length) tokensByNote[nIdx].push(t);
+  }
+
   const placed: Placed[] = [];
-  let tok = 0;
-  for (let w = 0; w < seq.wordDiv.length; w++) {
-    const div = Number(seq.wordDiv[w]);
-    if (seq.noteRest[w]) {
-      tok += div;
-      continue;
-    }
-    const noteIdx = seq.tokenNote[tok];
+  for (let noteIdx = 0; noteIdx < notes.length; noteIdx++) {
     const note = notes[noteIdx];
+    const tokenIndices = tokensByNote[noteIdx];
+    const div = tokenIndices.length;
+    if (div === 0) continue;
     const consCount = seq.notePhonemes[noteIdx].consonantCount;
     let leadConsSamples = 0;
     const durs: number[] = [];
     for (let k = 0; k < div; k++) {
-      const s = Math.max(1, Math.round(predictedDurSec[tok + k] * sampleRate));
+      const s = Math.max(1, Math.round(predictedDurSec[tokenIndices[k]] * sampleRate));
       durs.push(s);
       if (k < consCount) leadConsSamples += s;
     }
@@ -124,10 +139,10 @@ export function resolveTiming(
           : note.start + Math.round(((k - consCount + 1) * vowelSpan) / vowelCount);
       cur = baseEnd;
       placed.push({
-        tokenIdx: tok + k,
+        tokenIdx: tokenIndices[k],
         note: noteIdx,
         index: k,
-        phoneme: seq.tokens[tok + k],
+        phoneme: seq.tokens[tokenIndices[k]],
         baseStart: Math.max(minSample, Math.min(maxSample - 1, baseStart)),
         baseEnd: Math.max(minSample + 1, Math.min(maxSample, Math.max(baseStart + 1, baseEnd))),
         start: 0,
@@ -136,7 +151,6 @@ export function resolveTiming(
         afterOffset: by(div),
       });
     }
-    tok += div;
   }
 
   // 2. Prevent overlaps in base positions between sequential phonemes (notes starting together don't follow each other).
@@ -185,9 +199,8 @@ export function resolveTiming(
   const spLangId = seq.languageIds[0] ?? 0n;
 
   const firstStartSamples = placed.length > 0 ? Math.min(0, ...placed.map((p) => p.start)) : 0;
-  const leadingSpSec = Math.max(0.05, seq.wordDurSec[0] ?? 0.15);
   const maxLeadingFrames = Math.max(1, Math.floor((MAX_LEAD_SEC + firstStartSamples / sampleRate) * frameHz));
-  const leadingSpFrames = Math.max(1, Math.min(maxLeadingFrames, Math.round(leadingSpSec * frameHz)));
+  const leadingSpFrames = Math.max(1, Math.min(maxLeadingFrames, Math.round(LEADING_PAD_SEC * frameHz)));
   const originSec = firstStartSamples / sampleRate - leadingSpFrames / frameHz;
   const leadSamples = Math.max(0, Math.round(-originSec * sampleRate));
 
@@ -206,28 +219,24 @@ export function resolveTiming(
   const outVarIds: bigint[] = [];
   const outLangIds: bigint[] = [];
   const outSegEndSec: number[] = [];
-  const outWordDiv: bigint[] = [];
-  const outNoteMidi: number[] = [];
-  const outNoteRest: number[] = [];
+  const outIsWordStart: boolean[] = [];
 
-  const pushSp = (endSec: number, midi: number) => {
+  const pushSp = (endSec: number) => {
     outTokens.push(spToken);
     outTokenIds.push(spId);
     outVarIds.push(spVarId);
     outLangIds.push(spLangId);
     outSegEndSec.push(endSec);
-    outWordDiv.push(1n);
-    outNoteMidi.push(midi);
-    outNoteRest.push(1);
+    outIsWordStart.push(true);
   };
 
   // Leading SP: ends at firstStartSamples (exact frame boundary = leadingSpFrames).
-  pushSp(firstStartSamples / sampleRate, notes[0]?.pitch ?? 60);
+  pushSp(firstStartSamples / sampleRate);
 
   for (let g = 0; g < noteGroups.length; g++) {
     const group = noteGroups[g];
     const nextGroup = noteGroups[g + 1];
-    const note = notes[group[0].note];
+    const consCount = seq.notePhonemes[group[0].note].consonantCount;
 
     for (let k = 0; k < group.length; k++) {
       const p = group[k];
@@ -245,23 +254,22 @@ export function resolveTiming(
       outVarIds.push(seq.varianceTokenIds[p.tokenIdx]);
       outLangIds.push(seq.languageIds[p.tokenIdx]);
       outSegEndSec.push(endSamples / sampleRate);
+      // OpenUtau PaddedWordDivAndDur: nucleus vowel starts a word; leading consonants belong to the preceding word.
+      outIsWordStart.push(p.index >= consCount);
     }
-    outWordDiv.push(BigInt(group.length));
-    outNoteMidi.push(note.pitch);
-    outNoteRest.push(0);
 
     // Emit an inter-note SP only when a real >= 1-frame silence exists before the next note.
     if (nextGroup) {
       const gap = nextGroup[0].start - group.at(-1)!.end;
       if (gap >= minGapSamples) {
-        pushSp(nextGroup[0].start / sampleRate, notes[nextGroup[0].note].pitch);
+        pushSp(nextGroup[0].start / sampleRate);
       }
     }
   }
 
   // Trailing SP pad.
   const lastEndSec = placed.length > 0 ? placed.at(-1)!.end / sampleRate : 0;
-  pushSp(lastEndSec + TRAILING_PAD_SEC, notes.at(-1)?.pitch ?? 60);
+  pushSp(lastEndSec + TRAILING_PAD_SEC);
 
   // Cumulative frame rounding: every phoneme end tracks targetEndFrame with zero cumulative drift.
   const tokenDurFrames = new BigInt64Array(outTokens.length);
@@ -278,15 +286,76 @@ export function resolveTiming(
   }
   const totalFrames = curFrame;
 
-  // Sum tokenDurFrames per word so sum(wordDurFrames) === sum(tokenDurFrames) === totalFrames (required by pitch.onnx).
-  const wordDurFrames = new BigInt64Array(outWordDiv.length);
-  let tCursor = 0;
-  for (let w = 0; w < outWordDiv.length; w++) {
-    const div = Number(outWordDiv[w]);
-    let sum = 0n;
-    for (let k = 0; k < div; k++) sum += tokenDurFrames[tCursor + k];
-    wordDurFrames[w] = sum;
-    tCursor += div;
+  // Build OpenUtau PaddedWordDivAndDur ([SP, C0], [V0, C1], ..., [SP]) with sum(wordDurFrames) === totalFrames.
+  const outWordDiv: bigint[] = [];
+  const outWordDur: bigint[] = [];
+  for (let i = 0; i < outTokens.length; i++) {
+    if (i === 0 || outIsWordStart[i]) {
+      outWordDiv.push(1n);
+      outWordDur.push(tokenDurFrames[i]);
+    } else {
+      outWordDiv[outWordDiv.length - 1] += 1n;
+      outWordDur[outWordDur.length - 1] += tokenDurFrames[i];
+    }
+  }
+  const wordDurFrames = BigInt64Array.from(outWordDur);
+
+  // Build OpenUtau PaddedNoteTimeline for pitch.onnx: aligned to musical note boundaries (vowel onsets),
+  // NOT consonant pre-utterances, with sum(noteDurFrames) === totalFrames.
+  interface NoteTimelineSeg {
+    endSec: number;
+    midi: number;
+    rest: number;
+  }
+  const totalEndSec = originSec + totalFrames / frameHz;
+  const rawNoteSegs: NoteTimelineSeg[] = [];
+  if (notes.length > 0) {
+    const firstNoteStartSec = notes[0].start / sampleRate;
+    if (firstNoteStartSec > originSec + 0.5 / frameHz) {
+      rawNoteSegs.push({ endSec: firstNoteStartSec, midi: notes[0].pitch, rest: 1 });
+    }
+    let prevEndSec = Math.max(originSec, firstNoteStartSec);
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      const nStartSec = Math.max(prevEndSec, n.start / sampleRate);
+      const nEndSec = Math.max(nStartSec + 1 / frameHz, n.end / sampleRate);
+      if (nStartSec - prevEndSec >= 1 / frameHz) {
+        rawNoteSegs.push({ endSec: nStartSec, midi: n.pitch, rest: 1 });
+      }
+      rawNoteSegs.push({ endSec: nEndSec, midi: n.pitch, rest: 0 });
+      prevEndSec = nEndSec;
+    }
+    if (totalEndSec > prevEndSec + 0.5 / frameHz) {
+      rawNoteSegs.push({ endSec: totalEndSec, midi: notes.at(-1)!.pitch, rest: 1 });
+    }
+  } else {
+    rawNoteSegs.push({ endSec: totalEndSec, midi: 60, rest: 1 });
+  }
+
+  // Quantize note timeline segments cumulatively to sum to totalFrames exactly.
+  const noteDurList: bigint[] = [];
+  const noteMidiList: number[] = [];
+  const noteRestList: number[] = [];
+  let noteCurFrame = 0;
+  for (let i = 0; i < rawNoteSegs.length; i++) {
+    const seg = rawNoteSegs[i];
+    const isLast = i === rawNoteSegs.length - 1;
+    const targetFrame = isLast
+      ? totalFrames
+      : Math.min(totalFrames, Math.max(noteCurFrame, Math.round((seg.endSec - originSec) * frameHz)));
+    const f = targetFrame - noteCurFrame;
+    if (f <= 0) continue;
+    noteDurList.push(BigInt(f));
+    noteMidiList.push(seg.midi);
+    noteRestList.push(seg.rest);
+    noteCurFrame = targetFrame;
+  }
+  if (noteDurList.length === 0) {
+    noteDurList.push(BigInt(totalFrames));
+    noteMidiList.push(notes[0]?.pitch ?? 60);
+    noteRestList.push(1);
+  } else if (noteCurFrame < totalFrames) {
+    noteDurList[noteDurList.length - 1] += BigInt(totalFrames - noteCurFrame);
   }
 
   const phonemes: Phoneme[] = placed.map((p) => ({
@@ -305,11 +374,12 @@ export function resolveTiming(
     varianceTokenIds: BigInt64Array.from(outVarIds),
     languageIds: BigInt64Array.from(outLangIds),
     wordDiv: BigInt64Array.from(outWordDiv),
-    noteMidi: Float32Array.from(outNoteMidi),
-    noteRest: Uint8Array.from(outNoteRest),
+    wordDurFrames,
+    noteDurFrames: BigInt64Array.from(noteDurList),
+    noteMidi: Float32Array.from(noteMidiList),
+    noteRest: Uint8Array.from(noteRestList),
     tokenDurSec,
     tokenDurFrames,
-    wordDurFrames,
     totalFrames,
     leadSamples,
     originSec,

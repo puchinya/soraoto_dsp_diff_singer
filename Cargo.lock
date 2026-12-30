@@ -80,7 +80,7 @@ version = "0.1.0"
 
 [[package]]
 name = "soraoto-dsp-diff-singer"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "soraoto-dsp",
  "soraoto-plugin-build",
