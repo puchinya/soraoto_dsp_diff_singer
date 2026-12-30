@@ -1,8 +1,35 @@
-target/
-dist/
-build/
-node_modules/
-renderer/node_modules/
-.DS_Store
+# Build output
+/target/
+/dist/
+/build/
 *.soraotoplug
+*.soraotoplug.sha256
 *.wasm
+
+# Dependencies
+node_modules/
+
+# Voicebanks, vocoders, and test audio are never part of this repository.
+*.zip
+*.ouvb
+*.oudep
+*.onnx
+*.wav
+
+# Local agent checkpoints and settings
+/.agent-state/
+/.claude/
+
+# Editor, OS, and environment files
+.DS_Store
+.vscode/settings.json
+.env
+.env.*
+
+# Test and tool caches
+__pycache__/
+*.py[cod]
+test-results/
+playwright-report/
+*.tsbuildinfo
+*.log
