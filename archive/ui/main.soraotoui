@@ -8,6 +8,7 @@ ui DiffSinger {
       empty_voicebanks: "OpenUtau 形式の DiffSinger 音源 (.zip / .ouvb) を追加してください。WebGPU 対応ブラウザが必要です。"
       choose_voicebank: "音源を選ぶ"
       choose_speaker: "話者を選ぶ"
+      choose_speaker_b: "ブレンド話者"
       choose_vocoder: "ボコーダを選ぶ"
       tab_voice: "基本"
       tab_expression: "表現"
@@ -18,6 +19,7 @@ ui DiffSinger {
       empty_voicebanks: "Add an OpenUtau DiffSinger voicebank (.zip or .ouvb). A WebGPU-capable browser is required."
       choose_voicebank: "Choose Voicebank"
       choose_speaker: "Choose Speaker"
+      choose_speaker_b: "Blend Speaker"
       choose_vocoder: "Choose Vocoder"
       tab_voice: "Voice"
       tab_expression: "Expression"
@@ -34,6 +36,7 @@ ui DiffSinger {
         gap: 8
         button { label: @choose_voicebank  run: choose_voicebank(voicebanks) }
         button { label: @choose_speaker  run: choose_speaker(voicebanks) }
+        button { label: @choose_speaker_b  run: choose_speaker_b(voicebanks) }
       }
     }
     files vocoders { label: @vocoders }
@@ -44,11 +47,12 @@ ui DiffSinger {
       voice {
         title: @tab_voice
         row { gap: 12  knob level  knob gender  knob velocity  knob depth }
-        row { gap: 12  select language  number steps }
+        row { gap: 12  select language  number steps  number pitch_steps  number variance_steps }
       }
       expression {
         title: @tab_expression
         row { gap: 12  knob breathiness  knob tension  knob energy  knob voicing }
+        row { gap: 12  knob pitch_expr  knob tone_shift  knob speaker_mix }
       }
     }
   }

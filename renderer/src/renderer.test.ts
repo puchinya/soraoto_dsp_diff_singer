@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { deflateRawSync } from "node:zlib";
-import { buildPhraseSequence } from "./phonemizer/index.ts";
+import { buildPhraseSequence, preparePhraseLanguages } from "./phonemizer/index.ts";
 import { katakanaToHiragana, phonemizeJapaneseSyllable } from "./phonemizer/ja.ts";
-import { buildBasePitchMidi, sampleParamFrames } from "./pipeline/curves.ts";
+import { buildBasePitchMidi, resamplePaddedCurve, sampleParamFrames, scaleOpenUtauGender } from "./pipeline/curves.ts";
 import { legacySpeedupForSteps } from "./pipeline/synth.ts";
 import { defaultTokenDurations, resolveTiming } from "./pipeline/timing.ts";
 import { resampleAudio } from "./resample.ts";
@@ -373,5 +373,89 @@ describe("curves, RNG, resampler, and WebGPU guard", () => {
     expect(legacySpeedupForSteps(20)).toBe(50);
     expect(legacySpeedupForSteps(30)).toBe(25); // floor(1000/30)=33 -> largest divisor of 1000 <= 33 is 25
     expect(1000 % legacySpeedupForSteps(17)).toBe(0);
+  });
+
+  it("supports OpenUtau gender scaling, per-module resamplePaddedCurve, multilingual dictionaries, and +~/AP tokens", async () => {
+    // OpenUtau GENC scaling (range [-12, 5])
+    expect(scaleOpenUtauGender(1.0, [-12, 5])).toBeCloseTo(2.4, 5);
+    expect(scaleOpenUtauGender(-1.0, [-12, 5])).toBeCloseTo(-1.0, 5);
+    expect(scaleOpenUtauGender(-0.5, [0, 5])).toBe(0);
+
+    // ResamplePaddedCurve preserves head, body, and tail separately across different frame rates
+    const src = new Float32Array(26); // head 8 + body 10 + tail 8
+    src.fill(60, 0, 8);
+    for (let i = 0; i < 10; i++) src[8 + i] = 60 + i;
+    src.fill(70, 18, 26);
+    const dst = resamplePaddedCurve(src, 36, 8, 8, 8, 8, 10, 5); // double frame rate -> body 20 frames
+    expect(dst.length).toBe(36);
+    expect(dst[0]).toBeCloseTo(60, 3);
+    expect(dst[8]).toBeCloseTo(60, 3);
+    expect(dst[35]).toBeCloseTo(70, 3);
+
+    // Multilingual dictionary lazy loading + per-module frameHz + vocoder pitch_controllable
+    const blob = makeZip([
+      { path: "dsconfig.yaml", body: "acoustic: acoustic.onnx\nsample_rate: 44100\nhop_size: 512\n" },
+      { path: "dspitch/dsconfig.yaml", body: "pitch: pitch.onnx\nsample_rate: 44100\nhop_size: 256\n" },
+      { path: "dsvocoder/vocoder.yaml", body: "model: voc.onnx\npitch_controllable: true\n" },
+      { path: "acoustic.onnx", body: new Uint8Array([1]) },
+      { path: "dspitch/pitch.onnx", body: new Uint8Array([1]) },
+      { path: "dsvocoder/voc.onnx", body: new Uint8Array([1]) },
+      { path: "phonemes.txt", body: "SP\nAP\nja/a\nen/hh\nen/eh\nen/l\nen/ow\n" },
+      { path: "languages.json", body: '{"en": 3, "ja": 7}' },
+      {
+        path: "dsdur/dsdict-en.yaml",
+        body: [
+          "symbols:",
+          "  - { symbol: eh, type: vowel }",
+          "  - { symbol: ow, type: vowel }",
+          "  - { symbol: hh, type: fricative }",
+          "  - { symbol: l, type: liquid }",
+          "entries:",
+          "  - { grapheme: hello, phonemes: [en/hh, en/eh, en/l, en/ow] }",
+        ].join("\n"),
+      },
+    ]);
+    const vb = await loadVoicebank(blob);
+    expect(vb.config.pitchFrameHz).toBeCloseTo(44100 / 256, 3);
+    expect(vb.config.vocoderPitchControllable).toBe(true);
+    expect(vb.dictionariesByLang.has("en")).toBe(false); // lazy!
+
+    const notes: RenderNote[] = [
+      {
+        start: 0,
+        end: 24000,
+        pitch: 64,
+        velocity: 0.85,
+        lyric: { surface: "hello", reading: "hello", language: "en-US", index: 0, count: 1, word_after: true, phrase_start: true, phrase_end: false },
+        phonemes: [],
+        curves: [],
+      },
+      {
+        start: 24000,
+        end: 36000,
+        pitch: 66,
+        velocity: 0.85,
+        lyric: { surface: "+~", reading: "+~", language: "en-US", index: 0, count: 1, word_after: true, phrase_start: false, phrase_end: false },
+        phonemes: [],
+        curves: [],
+      },
+      {
+        start: 36000,
+        end: 44000,
+        pitch: 66,
+        velocity: 0.85,
+        lyric: { surface: "br", reading: "br", language: "en-US", index: 0, count: 1, word_after: true, phrase_start: false, phrase_end: true },
+        phonemes: [],
+        curves: [],
+      },
+    ];
+    await preparePhraseLanguages(notes, "auto", vb);
+    expect(vb.dictionariesByLang.has("en")).toBe(true);
+    const seq = buildPhraseSequence(notes, 48000, vb.config.durFrameHz, vb, "auto");
+    expect(seq.notePhonemes[0].lang).toBe("en");
+    expect(seq.notePhonemes[0].phonemes).toEqual(["en/hh", "en/eh", "en/l", "en/ow"]);
+    expect(seq.notePhonemes[1].phonemes).toEqual(["en/ow"]); // +~ slur extends last vowel
+    expect(seq.notePhonemes[2].phonemes).toEqual(["AP"]); // br -> AP breath
+    expect(Array.from(seq.languageIds)).toEqual([0n, 3n, 3n, 3n, 3n, 3n, 0n]);
   });
 });

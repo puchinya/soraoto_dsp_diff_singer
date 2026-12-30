@@ -40,6 +40,7 @@ const CMD_CHOOSE_VOICEBANK: usize = 0;
 const CMD_CHOOSE_SPEAKER: usize = 1;
 const CMD_CHOOSE_VOCODER: usize = 2;
 const CMD_INSPECT_VOICEBANK: usize = 3;
+const CMD_CHOOSE_SPEAKER_B: usize = 4;
 
 struct AssetReader(Asset);
 
@@ -58,6 +59,7 @@ enum MenuKind {
     None,
     Voicebank,
     Speaker,
+    SpeakerB,
     Vocoder,
 }
 
@@ -275,6 +277,7 @@ impl Plugin for DiffSinger {
                     self.slot_voicebank = Some(files[0].file);
                     self.song.voicebank = Some(files[0].file);
                     self.song.speaker = None;
+                    self.song.speaker_b = None;
                     self.state_changed = true;
                     return Ok(());
                 }
@@ -344,6 +347,30 @@ impl Plugin for DiffSinger {
                 self.has_result_choices = true;
                 Ok(())
             }
+            CMD_CHOOSE_SPEAKER_B => {
+                let (files, count) = Self::read_file_list(&mut arguments)?;
+                if count == 0 {
+                    return Err(E_ASSET_UNAVAILABLE);
+                }
+                let selected = self
+                    .song
+                    .voicebank
+                    .and_then(|vb| files[..count].iter().find(|c| c.file.name() == vb.name()))
+                    .unwrap_or(&files[0]);
+                let summary = Self::inspect_uri(selected.uri.as_str());
+                if summary.speaker_count == 0 {
+                    self.song.speaker_b = None;
+                    self.state_changed = true;
+                    return Ok(());
+                }
+                self.menu_kind = MenuKind::SpeakerB;
+                self.menu_count = summary.speaker_count;
+                for i in 0..summary.speaker_count {
+                    self.menu_speakers[i] = summary.speakers[i];
+                }
+                self.show_menu = true;
+                Ok(())
+            }
             _ => Err(E_INVALID_ARGUMENT),
         }
     }
@@ -381,6 +408,7 @@ impl Plugin for DiffSinger {
                                 self.slot_voicebank = Some(picked);
                                 self.song.voicebank = Some(picked);
                                 self.song.speaker = None;
+                                self.song.speaker_b = None;
                                 self.state_changed = true;
                             }
                         }
@@ -389,6 +417,18 @@ impl Plugin for DiffSinger {
                             if idx < self.menu_count {
                                 self.song.speaker = Some(self.menu_speakers[idx]);
                                 self.state_changed = true;
+                            }
+                        }
+                        MenuKind::SpeakerB => {
+                            if id == 0 {
+                                self.song.speaker_b = None;
+                                self.state_changed = true;
+                            } else {
+                                let idx = (id - 1) as usize;
+                                if idx < self.menu_count {
+                                    self.song.speaker_b = Some(self.menu_speakers[idx]);
+                                    self.state_changed = true;
+                                }
                             }
                         }
                         MenuKind::Vocoder => {
@@ -457,6 +497,27 @@ impl Plugin for DiffSinger {
                         w.bool(checked);
                         w.text("id");
                         w.u32(i as u32);
+                        w.text("label");
+                        w.text(name);
+                    }
+                }
+                MenuKind::SpeakerB => {
+                    w.array(self.menu_count + 1);
+                    w.map(3);
+                    w.text("checked");
+                    w.bool(self.song.speaker_b.is_none());
+                    w.text("id");
+                    w.u32(0);
+                    w.text("label");
+                    w.text("(None)");
+                    for i in 0..self.menu_count {
+                        let name = self.menu_speakers[i].as_str();
+                        let checked = self.song.speaker_b.is_some_and(|s| s.as_str() == name);
+                        w.map(3);
+                        w.text("checked");
+                        w.bool(checked);
+                        w.text("id");
+                        w.u32((i + 1) as u32);
                         w.text("label");
                         w.text(name);
                     }
@@ -602,6 +663,7 @@ mod tests {
             voicebank: Some(vb),
             vocoder: Some(voc),
             speaker: SmallStr::from_str("whisper"),
+            speaker_b: SmallStr::from_str("power"),
             seed: Some(42),
         };
         let mut buf = [0u8; 256];

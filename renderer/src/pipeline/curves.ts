@@ -117,3 +117,95 @@ export function midiToHz(midi: Float32Array): Float32Array {
   }
   return hz;
 }
+
+/** OpenUtau DiffSingerRenderer GENC scaling (±1.0 = ±12 semitones mapped onto random_pitch_shifting.range).
+ *  Positive gender sounds brighter (range[1]), negative gender sounds deeper (range[0]). */
+export function scaleOpenUtauGender(gender: number, keyShiftRange: readonly [number, number]): number {
+  const [negRange, posRange] = keyShiftRange;
+  if (gender > 0) {
+    return posRange === 0 ? 0 : gender * (12 / posRange);
+  }
+  if (gender < 0) {
+    return negRange === 0 ? 0 : gender * (-12 / negRange);
+  }
+  return 0;
+}
+
+function linearF(x0: number, x1: number, y0: number, y1: number, x: number): number {
+  if (x1 - x0 < 0.001) return y1;
+  return y0 + ((y1 - y0) * (x - x0)) / (x1 - x0);
+}
+
+/** OpenUtau DiffSingerUtils.ResampleCurve(curve, length, sourceFrameMs, targetFrameMs). */
+export function resampleCurve(
+  curve: Float32Array,
+  length: number,
+  sourceFrameMs?: number,
+  targetFrameMs?: number,
+): Float32Array {
+  if (curve.length === 0 || length <= 0) return new Float32Array(Math.max(0, length));
+  if (
+    length === curve.length &&
+    (sourceFrameMs === undefined || targetFrameMs === undefined || Math.abs(sourceFrameMs - targetFrameMs) < 0.001)
+  ) {
+    return curve;
+  }
+  if (length === 1) return Float32Array.from([curve[0]]);
+  const out = new Float32Array(length);
+  const useTimeScale =
+    sourceFrameMs !== undefined &&
+    targetFrameMs !== undefined &&
+    sourceFrameMs > 0 &&
+    targetFrameMs > 0 &&
+    curve.length > 1;
+  for (let i = 0; i < length; i++) {
+    const x = useTimeScale
+      ? Math.min(curve.length - 1, (i * targetFrameMs!) / sourceFrameMs!)
+      : (i / (length - 1)) * (curve.length - 1);
+    const x0 = Math.floor(x);
+    const x1 = Math.min(x0 + 1, curve.length - 1);
+    out[i] = linearF(x0, x1, curve[x0], curve[x1], x);
+  }
+  return out;
+}
+
+/** OpenUtau DiffSingerUtils.ResamplePaddedCurve: resamples head, body, and tail separately across module frame rates. */
+export function resamplePaddedCurve(
+  curve: Float32Array,
+  targetLength: number,
+  sourceHeadFrames: number,
+  sourceTailFrames: number,
+  targetHeadFrames: number,
+  targetTailFrames: number,
+  sourceFrameMs: number,
+  targetFrameMs: number,
+): Float32Array {
+  if (curve.length === 0 || targetLength <= 0) return new Float32Array(Math.max(0, targetLength));
+  if (
+    targetLength === curve.length &&
+    sourceHeadFrames === targetHeadFrames &&
+    sourceTailFrames === targetTailFrames &&
+    Math.abs(sourceFrameMs - targetFrameMs) < 0.001
+  ) {
+    return curve;
+  }
+  const sourceBodyFrames = curve.length - sourceHeadFrames - sourceTailFrames;
+  const targetBodyFrames = targetLength - targetHeadFrames - targetTailFrames;
+  if (sourceBodyFrames < 0 || targetBodyFrames < 0) {
+    return resampleCurve(curve, targetLength, sourceFrameMs, targetFrameMs);
+  }
+  const out = new Float32Array(targetLength);
+  const copySeg = (srcStart: number, srcLen: number, dstStart: number, dstLen: number) => {
+    if (dstLen <= 0) return;
+    if (srcLen <= 0) {
+      out.fill(0, dstStart, dstStart + dstLen);
+      return;
+    }
+    const seg = resampleCurve(curve.subarray(srcStart, srcStart + srcLen), dstLen, sourceFrameMs, targetFrameMs);
+    out.set(seg, dstStart);
+  };
+  copySeg(0, sourceHeadFrames, 0, targetHeadFrames);
+  copySeg(sourceHeadFrames, sourceBodyFrames, targetHeadFrames, targetBodyFrames);
+  copySeg(curve.length - sourceTailFrames, sourceTailFrames, targetLength - targetTailFrames, targetTailFrames);
+  return out;
+}

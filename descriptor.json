@@ -415,11 +415,35 @@
    "max": null,
    "enum_values": [
     "auto",
-    "ja"
+    "ja",
+    "en",
+    "zh",
+    "ko",
+    "es",
+    "fr",
+    "de",
+    "it",
+    "pt",
+    "ru",
+    "ar",
+    "th",
+    "vi"
    ],
    "enum_descriptions": [
-    "Choose language automatically from lyric language tag and voicebank config.",
-    "Use Japanese kana/romaji phonemization."
+    "Choose language automatically from lyric language tag, script, and voicebank dictionaries.",
+    "Japanese kana/romaji and ja dictionary.",
+    "English dictionary and G2P fallback.",
+    "Mandarin Chinese pinyin/hanzi dictionary.",
+    "Korean Hangul/romanized dictionary.",
+    "Spanish dictionary.",
+    "French dictionary.",
+    "German dictionary.",
+    "Italian dictionary.",
+    "Portuguese dictionary.",
+    "Russian dictionary.",
+    "Arabic dictionary.",
+    "Thai dictionary.",
+    "Vietnamese dictionary."
    ],
    "scale": {
     "kind": "linear"
@@ -439,6 +463,156 @@
    "function": null,
    "display_precision": null,
    "description": "Phonemizer language selection for lyrics."
+  },
+  {
+   "id": 11,
+   "path": "pitch_steps",
+   "name": "Pitch Steps",
+   "unit_id": 0,
+   "type": "int",
+   "unit": "none",
+   "default": 10,
+   "min": 1,
+   "max": 100,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "step",
+   "automation": "none",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Number of inference steps for the DiffSinger pitch predictor (OpenUtau default: 10)."
+  },
+  {
+   "id": 12,
+   "path": "variance_steps",
+   "name": "Variance Steps",
+   "unit_id": 0,
+   "type": "int",
+   "unit": "none",
+   "default": 20,
+   "min": 1,
+   "max": 100,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "step",
+   "automation": "none",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Number of inference steps for the DiffSinger variance predictor (OpenUtau default: 20)."
+  },
+  {
+   "id": 13,
+   "path": "pitch_expr",
+   "name": "Pitch Expressiveness",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 1.0,
+   "min": 0.0,
+   "max": 1.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Pitch predictor expressiveness (OpenUtau PEXP); lower values flatten automatic pitch movement."
+  },
+  {
+   "id": 14,
+   "path": "tone_shift",
+   "name": "Tone Shift",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "semitone",
+   "default": 0.0,
+   "min": -12.0,
+   "max": 12.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Shifts acoustic and variance register in semitones without changing vocoder pitch (OpenUtau toneShift)."
+  },
+  {
+   "id": 15,
+   "path": "speaker_mix",
+   "name": "Speaker Mix",
+   "unit_id": 0,
+   "type": "float",
+   "unit": "norm",
+   "default": 0.0,
+   "min": 0.0,
+   "max": 1.0,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "linear",
+   "automation": "sample_accurate",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Blends the primary speaker embedding toward the secondary speaker (speaker_b) per frame."
   }
  ],
  "controllers": [],
@@ -467,7 +641,12 @@
    7,
    8,
    9,
-   10
+   10,
+   11,
+   12,
+   13,
+   14,
+   15
   ],
   "control_hz": 100,
   "timeout_ms": 120000,
@@ -500,6 +679,15 @@
     "path": "speaker",
     "type": "string",
     "description": "Selected speaker name for multi-speaker voicebanks.",
+    "min": null,
+    "max": null,
+    "values": null,
+    "required": false
+   },
+   {
+    "path": "speaker_b",
+    "type": "string",
+    "description": "Optional secondary speaker blended with speaker using speaker_mix.",
     "min": null,
     "max": null,
     "values": null,
@@ -597,6 +785,19 @@
     }
    ],
    "result": "choices",
+   "timeout_ms": 5000
+  },
+  {
+   "id": "choose_speaker_b",
+   "name": "Choose blend speaker",
+   "description": "Selects an optional secondary speaker to blend with speaker_mix.",
+   "parameters": [
+    {
+     "name": "voicebanks",
+     "type": "files"
+    }
+   ],
+   "result": "none",
    "timeout_ms": 5000
   }
  ]

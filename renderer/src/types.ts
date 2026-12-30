@@ -35,6 +35,7 @@ export interface DiffSingerState {
   voicebank?: string | null;
   vocoder?: string | null;
   speaker?: string | null;
+  speaker_b?: string | null;
   seed?: number | null;
 }
 
@@ -79,6 +80,29 @@ export const PARAM = {
   STEPS: 8,
   DEPTH: 9,
   LANGUAGE: 10,
+  PITCH_STEPS: 11,
+  VARIANCE_STEPS: 12,
+  PITCH_EXPR: 13,
+  TONE_SHIFT: 14,
+  SPEAKER_MIX: 15,
 } as const;
+
+/** Language enum values matching descriptor.json parameter 10 order. */
+export const LANGUAGE_ENUM = [
+  "auto",
+  "ja",
+  "en",
+  "zh",
+  "ko",
+  "es",
+  "fr",
+  "de",
+  "it",
+  "pt",
+  "ru",
+  "ar",
+  "th",
+  "vi",
+] as const;
 
 export const EXPRESSION_PITCH = 1;

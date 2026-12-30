@@ -67,9 +67,14 @@
 | 5 | `tension` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 声の張りのオフセット（音源が対応する場合） |
 | 6 | `energy` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 声量ダイナミクスのオフセット（音源が対応する場合） |
 | 7 | `voicing` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 有声度のオフセット（音源が対応する場合） |
-| 8 | `steps` | `int` | `1..100` | `20` | `step` / `none` | 合成器 | 拡散（またはフロー）推論のステップ数 |
+| 8 | `steps` | `int` | `1..100` | `20` | `step` / `none` | 合成器 | 音響モデルの拡散（またはフロー）推論のステップ数 |
 | 9 | `depth` | `float` | `0.0..1.0` | `1.0` | `step` / `none` | 合成器 | Shallow Diffusion の深さ |
-| 10 | `language` | `enum` | `auto`, `ja` | `auto` | `step` / `none` | 合成器 | 歌詞の音素化に使う言語（`auto` は歌詞の `language` と音源設定から判定） |
+| 10 | `language` | `enum` | `auto`, `ja`, `en`, `zh`, `ko`, `es`, `fr`, `de`, `it`, `pt`, `ru`, `ar`, `th`, `vi` | `auto` | `step` / `none` | 合成器 | 歌詞の音素化に使う言語（`auto` は歌詞の `language` タグ・文字種・音源辞書から自動判定） |
+| 11 | `pitch_steps` | `int` | `1..100` | `10` | `step` / `none` | 合成器 | ピッチ予測モデルの推論ステップ数（OpenUtau 既定 `10`） |
+| 12 | `variance_steps` | `int` | `1..100` | `20` | `step` / `none` | 合成器 | バリアンス予測モデルの推論ステップ数（OpenUtau 既定 `20`） |
+| 13 | `pitch_expr` | `float` | `0.0..1.0` | `1.0` | `linear` / `sample_accurate` | 合成器 | ピッチ予測の表現強度（OpenUtau `PEXP` 相当） |
+| 14 | `tone_shift` | `float` (`semitone`) | `-12.0..12.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | ボコーダ音高を変えずに音響・バリアンス側の声域を半音シフト（OpenUtau `toneShift` 相当） |
+| 15 | `speaker_mix` | `float` | `0.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | `speaker` から `speaker_b` へのフレーム単位の話者ブレンド比率 |
 
 - 音源の `dsconfig.yaml` が対応していないバリアンス項目（例: `use_breathiness_embed` が偽の場合の `breathiness`）のパラメータ値は無視し、エラーにしない。
 
@@ -92,7 +97,8 @@
 |---|---|---|---|
 | `voicebank` | `file` | 任意 | `voicebanks` 枠から選んだ音源ファイル名 |
 | `vocoder` | `file` | 任意 | `vocoders` 枠から選んだ外部ボコーダファイル名。未指定なら音源同梱ボコーダを使用 |
-| `speaker` | `string` | 任意 | マルチ話者音源の話者名。未指定なら音源の既定話者を使用 |
+| `speaker` | `string` | 任意 | マルチ話者音源の主話者名。未指定なら音源の既定話者を使用 |
+| `speaker_b` | `string` | 任意 | `speaker_mix` でブレンドする副話者名。未指定ならブレンドしない |
 | `seed` | `int` (`0..2147483647`) | 任意 | 拡散推論の乱数基準シード（既定 `0`） |
 
 - `voicebank` が未指定のまま合成要求を受けた場合、合成器は音源が未選択である旨の明確なエラーを返す。
@@ -107,12 +113,13 @@
 | `choose_speaker` | `voicebanks: files` | `none` | 選択中の音源に含まれる話者一覧を検査し、`show_menu` で話者選択メニューを表示する |
 | `choose_vocoder` | `vocoders: files` | `none` | 枠のボコーダ一覧（および「音源同梱を使用」）を `show_menu` で表示して選択する |
 | `inspect_voicebank` | `voicebanks: files` | `choices` | 登録済み音源のメタデータ（表示名、対応モデル、話者数など）を返す |
+| `choose_speaker_b` | `voicebanks: files` | `none` | `speaker_mix` でブレンドする副話者（および「なし」）を `show_menu` で選択する |
 
 ---
 
 ## 6. 対応する DiffSinger 音源形式と合成仕様
 
-### 6.1 音源形式（第 1 ターゲット: OpenUtau DiffSinger v2 / 日本語）
+### 6.1 音源形式（OpenUtau DiffSinger v2 / 日本語および多言語）
 
 アーカイブ（`.zip` / `.ouvb`）内のルートまたは単一トップレベルディレクトリ配下に以下を持つ音源を対象とする。
 
@@ -130,8 +137,8 @@
 ### 6.2 歌詞・音素とタイミング（§31.16, §39.7）
 
 - 歌詞の読みは `note.lyric.reading` が非空ならそれを用い、空なら `note.lyric.surface` を用いる。
-- メリスマ（`note.lyric.index > 0`）は新たな子音を立てず、直前音符の母音を継続する。
-- 日本語のひらがな・カタカナ・ローマ字は、音源の音素辞書（`dsdict-*.yaml` / `dictionary.txt` 等）に従って子音・母音列へ分解する。促音（`っ`/`ッ`）、撥音（`ん`/`ン`）、長音（`ー`）、ブレス（`AP`）、無音（`SP`）を適切に扱う。
+- メリスマ（`note.lyric.index > 0`）および OpenUtau 互換スラー記号（`+~`, `+*`, `+`）は新たな子音を立てず、直前音符の母音を継続する。
+- 日本語のひらがな・カタカナ・ローマ字に加え、音源アーカイブに含まれる多言語辞書（`dsdict-<lang>.yaml` / `dictionary-<lang>.txt`）をオンデマンドで読み込み、歌詞の `language` タグ・文字種・`language` パラメータに応じて音素化する。促音（`っ`/`ッ`）、撥音（`ん`/`ン`）、長音（`ー`）、ブレス（`AP`/`br`）、無音（`SP`/`R`）、直接音素入力を扱う。
 - 合成器はすべての音符の音素について、ずれ適用前の既定位置（`base_start`, `base_end`）と、要求の `phonemes`（`phoneme_offsets`）適用後の位置（`start`, `end`）を返す。
 - 音素の順序は常に保たれ、すべての音素が 1 サンプル以上の長さを持ち、`-lead <= start <= end <= 出力長` を満たす。
 
