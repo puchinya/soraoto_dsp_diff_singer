@@ -515,9 +515,10 @@
   {
    "id": "vocoders",
    "name": "Vocoders",
-   "description": "Optional external NSF-HiFiGAN vocoder (.zip or .onnx) when the voicebank does not bundle one.",
+   "description": "Optional external NSF-HiFiGAN vocoder (.zip, .oudep, or .onnx) when the voicebank does not bundle one.",
    "extensions": [
     "zip",
+    "oudep",
     "onnx"
    ],
    "max_count": 8,

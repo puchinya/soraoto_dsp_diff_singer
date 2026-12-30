@@ -4,7 +4,7 @@ ui DiffSinger {
   text {
     ja {
       voicebanks: "音源 (.zip / .ouvb)"
-      vocoders: "外部ボコーダ (.zip / .onnx)"
+      vocoders: "外部ボコーダ (.zip / .oudep / .onnx)"
       empty_voicebanks: "OpenUtau 形式の DiffSinger 音源 (.zip / .ouvb) を追加してください。WebGPU 対応ブラウザが必要です。"
       choose_voicebank: "音源を選ぶ"
       choose_speaker: "話者を選ぶ"
@@ -14,7 +14,7 @@ ui DiffSinger {
     }
     en {
       voicebanks: "Voicebanks (.zip / .ouvb)"
-      vocoders: "External Vocoders (.zip / .onnx)"
+      vocoders: "External Vocoders (.zip / .oudep / .onnx)"
       empty_voicebanks: "Add an OpenUtau DiffSinger voicebank (.zip or .ouvb). A WebGPU-capable browser is required."
       choose_voicebank: "Choose Voicebank"
       choose_speaker: "Choose Speaker"

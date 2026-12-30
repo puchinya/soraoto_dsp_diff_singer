@@ -82,7 +82,7 @@
 | `id` | 拡張子 | `max_count` | `max_bytes` | `required` | 用途 |
 |---|---|---|---|---|---|
 | `voicebanks` | `zip`, `ouvb` | `16` | `1073741824` (1 GiB) | `true` | OpenUtau 形式の DiffSinger 音源アーカイブ |
-| `vocoders` | `zip`, `onnx` | `8` | `536870912` (512 MiB) | `false` | 外部ボコーダ（音源非同梱時、または明示的な差し替え用） |
+| `vocoders` | `zip`, `oudep`, `onnx` | `8` | `536870912` (512 MiB) | `false` | 外部ボコーダ（音源非同梱時、または明示的な差し替え用） |
 
 ### 5.2 `song` ステート（§70.5）
 

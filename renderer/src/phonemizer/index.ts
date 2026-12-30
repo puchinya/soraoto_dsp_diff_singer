@@ -15,8 +15,12 @@ export interface PhraseSequence {
   notePhonemes: NotePhonemes[];
   /** Full token list including leading/inter-note/trailing SP rests. */
   tokens: string[];
-  /** Integer token IDs for ONNX `tokens` input. */
+  /** Integer token IDs for acoustic ONNX `tokens` input. */
   tokenIds: BigInt64Array;
+  /** Integer token IDs for dur/pitch/variance ONNX `tokens` input. */
+  varianceTokenIds: BigInt64Array;
+  /** Language IDs per token (`languages.json`, 0 for SP/AP/language-neutral tokens). */
+  languageIds: BigInt64Array;
   /** Which note index each token belongs to, or -1 for SP/AP rests. */
   tokenNote: Int32Array;
   /** Index of the phoneme within its note (0..k-1), or -1 for rests. */
@@ -37,6 +41,18 @@ export interface PhraseSequence {
 
 const DEFAULT_PAD_SEC = 0.15;
 
+function langIdForToken(token: string, defaultLangId: number, languages: ReadonlyMap<string, number>): number {
+  if (token === "SP" || token === "AP" || token === "cl" || token === "vf" || token === "wh" || token === "hh") {
+    return 0;
+  }
+  const slash = token.indexOf("/");
+  if (slash > 0) {
+    const prefix = token.slice(0, slash).toLowerCase();
+    return languages.get(prefix) ?? defaultLangId;
+  }
+  return defaultLangId;
+}
+
 export function buildPhraseSequence(
   notes: RenderNote[],
   sampleRate: number,
@@ -45,6 +61,8 @@ export function buildPhraseSequence(
 ): PhraseSequence {
   const spToken = mapPhonemeToVocab("SP", vb.phonemeToId) ?? vb.idToPhoneme[0] ?? "SP";
   const spId = vb.phonemeToId.get(spToken) ?? 0;
+  const spVarId = vb.variancePhonemeToId.get(spToken) ?? spId;
+  const jaLangId = vb.languages.get("ja") ?? 0;
 
   const notePhonemes: NotePhonemes[] = [];
   let prevVowel = mapPhonemeToVocab("a", vb.phonemeToId) ?? "a";
@@ -54,13 +72,11 @@ export function buildPhraseSequence(
     const lyric = n.lyric;
     let phs: string[];
     if (lyric && lyric.index > 0) {
-      // Melisma continues the previous vowel without re-articulating a consonant.
       phs = [prevVowel];
     } else {
       const text = lyric?.reading?.trim() || lyric?.surface?.trim() || "a";
       phs = phonemizeJapaneseSyllable(text, prevVowel, vb.dictionary, vb.phonemeToId);
     }
-    // Count leading consonants (anything before the last vowel/nucleus).
     let consonantCount = 0;
     for (let k = 0; k < phs.length - 1; k++) {
       const bare = phs[k].includes("/") ? phs[k].split("/").at(-1)! : phs[k];
@@ -72,7 +88,6 @@ export function buildPhraseSequence(
     notePhonemes.push({ noteIndex: i, phonemes: phs, consonantCount });
   }
 
-  // Build segments (leading SP, note, optional inter-note SP, ..., trailing SP)
   const tokens: string[] = [];
   const tokenNoteList: number[] = [];
   const tokenIndexList: number[] = [];
@@ -128,8 +143,12 @@ export function buildPhraseSequence(
   }
 
   const tokenIds = new BigInt64Array(tokens.length);
+  const varianceTokenIds = new BigInt64Array(tokens.length);
+  const languageIds = new BigInt64Array(tokens.length);
   for (let i = 0; i < tokens.length; i++) {
     tokenIds[i] = BigInt(vb.phonemeToId.get(tokens[i]) ?? spId);
+    varianceTokenIds[i] = BigInt(vb.variancePhonemeToId.get(tokens[i]) ?? spVarId);
+    languageIds[i] = BigInt(langIdForToken(tokens[i], jaLangId, vb.languages));
   }
 
   const wordDurFrames = new BigInt64Array(wordDurSecList.length);
@@ -141,6 +160,8 @@ export function buildPhraseSequence(
     notePhonemes,
     tokens,
     tokenIds,
+    varianceTokenIds,
+    languageIds,
     tokenNote: Int32Array.from(tokenNoteList),
     tokenIndexInNote: Int32Array.from(tokenIndexList),
     wordDiv: BigInt64Array.from(wordDivList.map(BigInt)),

@@ -8,6 +8,8 @@ export interface ResolvedTiming {
   tokenDurSec: Float32Array;
   /** Adjusted phoneme duration per token in vocoder frames (integer >= 1). */
   tokenDurFrames: BigInt64Array;
+  /** Adjusted word/rest duration per word in vocoder frames; sum(wordDurFrames) === totalFrames. */
+  wordDurFrames: BigInt64Array;
   /** Total vocoder frames across all tokens. */
   totalFrames: number;
   /** Lead samples at request.sample_rate before phrase t=0. */
@@ -196,6 +198,17 @@ export function resolveTiming(
     totalFrames += f;
   }
 
+  // Sum tokenDurFrames per word so sum(wordDurFrames) === sum(tokenDurFrames) === totalFrames (required by pitch.onnx).
+  const wordDurFrames = new BigInt64Array(seq.wordDiv.length);
+  let tCursor = 0;
+  for (let w = 0; w < seq.wordDiv.length; w++) {
+    const div = Number(seq.wordDiv[w]);
+    let sum = 0n;
+    for (let k = 0; k < div; k++) sum += tokenDurFrames[tCursor + k];
+    wordDurFrames[w] = sum;
+    tCursor += div;
+  }
+
   const phonemes: Phoneme[] = placed.map((p) => ({
     note: p.note,
     index: p.index,
@@ -209,6 +222,7 @@ export function resolveTiming(
   return {
     tokenDurSec,
     tokenDurFrames,
+    wordDurFrames,
     totalFrames,
     leadSamples,
     originSec: originSamples / sampleRate,
