@@ -1,4 +1,4 @@
-/** Deterministic PRNG for DiffSinger diffusion noise (§31.16). */
+/** Deterministic PRNG for the noise of the models (§31.16). */
 
 export function hashSeed(text: string, baseSeed = 0): number {
   let h = (2166136261 ^ (baseSeed >>> 0)) >>> 0;

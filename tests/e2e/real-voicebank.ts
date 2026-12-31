@@ -127,9 +127,16 @@ window.runRealVoicebank = async ({ hasVocoder }) => {
         });
         const editMs = performance.now() - t3;
 
-        // 4. The first phrase in a new renderer, which keeps no results: the same request gives the same sound (§31.16)
-        const fresh = await (await create(host)).render(data.req1, { signal: new AbortController().signal, progress: () => {} });
-        const same = fresh.audio[0].length === r1.audio[0].length && fresh.audio[0].every((x, i) => x === r1.audio[0][i]);
+        // 4. The same request gives the same sound (§31.16), also in a renderer that keeps no results and has made
+        // another phrase before. Another seed gives another sound.
+        const tools = { signal: new AbortController().signal, progress: () => {} };
+        const fresh = await create(host);
+        await fresh.render(data.req2, tools);
+        const again = await fresh.render(data.req1, tools);
+        const other = await fresh.render({ ...data.req1, state: { ...data.req1.state, seed: 43 } }, tools);
+        const isFirst = (r) => r.audio[0].length === r1.audio[0].length && r.audio[0].every((x, i) => x === r1.audio[0][i]);
+        const same = isFirst(again);
+        const seeded = !isFirst(other);
 
         const stats = (arr) => {
           let peak = 0, sq = 0, finite = true;
@@ -150,6 +157,7 @@ window.runRealVoicebank = async ({ hasVocoder }) => {
           warmMs,
           editMs,
           same,
+          seeded,
           cold: { ...stats(r1.audio[0]), lead: r1.lead, phonemes: r1.phonemes },
           warm: { ...stats(r2.audio[0]), lead: r2.lead, phonemes: r2.phonemes },
           pcm: Array.from(r1.audio[0]),
@@ -281,6 +289,7 @@ try {
   phonemesOf(res.warm.phonemes, 8, Math.round(3.0 * 48000) + 30 * 48000, res.warm.lead);
 
   if (!res.same) throw new Error("The same request gave another sound");
+  if (!res.seeded) throw new Error("Another seed gave the same sound");
   if (!res.cold.finite || !res.warm.finite) throw new Error("Non-finite audio sample produced");
   if (res.cold.rms < 0.005 || res.warm.rms < 0.005) throw new Error("Audio output is nearly silent");
 

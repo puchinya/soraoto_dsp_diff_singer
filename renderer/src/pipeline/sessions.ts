@@ -1,7 +1,7 @@
 /** The ONNX models of a voicebank on the GPU, and the results that they gave last. */
 import type * as OrtTypes from "onnxruntime-web/webgpu";
-import { NOISE_INPUT, noiseAsInput } from "../onnx-noise.ts";
-import { DeterministicRng, hashSeed } from "../rng.ts";
+import { makeNoise, NOISE_INPUT, NOISE_LENGTH, noiseAsInput } from "../onnx-noise.ts";
+import { hashSeed } from "../rng.ts";
 import type { RenderTools } from "../types.ts";
 import type { LoadedVoicebank } from "../voicebank.ts";
 import type { WebGpuRuntime } from "../webgpu.ts";
@@ -88,6 +88,7 @@ export class SessionStore {
   #runtime: WebGpuRuntime;
   #vb: LoadedVoicebank;
   #sessions = new Map<string, { session: OrtTypes.InferenceSession; noisy: boolean }>();
+  #noises = new Map<string, { seed: number; tensor: OrtTypes.Tensor }>();
   #results = new ResultCache();
 
   constructor(runtime: WebGpuRuntime, vb: LoadedVoicebank) {
@@ -101,23 +102,26 @@ export class SessionStore {
       checkAborted(signal);
       const bytes = await read();
       checkAborted(signal);
-      const changed = noiseAsInput(bytes);
-      own = { session: await this.#runtime.createSession(changed ?? bytes), noisy: changed !== null };
+      const { model, left } = noiseAsInput(bytes);
+      if (left.length > 0) console.warn(`${id || "The vocoder"} gives another sound each time, because of these ONNX nodes: ${left.join(", ")}`);
+      own = { session: await this.#runtime.createSession(model ?? bytes), noisy: model !== null };
       this.#sessions.set(id, own);
     }
     const { session, noisy } = own;
     const { inputNames } = session;
     // The kept results have the seed in their key, so the noise is only made for a model that runs.
-    const run: Model["run"] = (feeds) => session.run(noisy ? { ...feeds, [NOISE_INPUT]: this.#noise(id, seed, feeds) } : feeds);
+    const run: Model["run"] = (feeds) => session.run(noisy ? { ...feeds, [NOISE_INPUT]: this.#noise(id, seed) } : feeds);
     return { inputNames, run: (feeds) => this.#results.run(`${seed} ${id}`, { inputNames, run }, feeds) };
   }
 
-  /** A number for each sample of the sound, as no model needs more. It depends only on the seed and the model, so what
-   *  an edit does not change keeps its noise. */
-  #noise(id: string, seed: number, feeds: Record<string, OrtTypes.Tensor>): OrtTypes.Tensor {
-    const frames = Math.max(...Object.values(feeds).map((t) => t.dims[1] ?? 1));
-    const noise = new DeterministicRng(hashSeed(id, seed)).fillNormal(new Float32Array(frames * this.#vb.config.hopSize));
-    return new this.#runtime.ort.Tensor("float32", noise, [noise.length]);
+  /** It depends only on the seed and the model, so what an edit does not change keeps its noise. */
+  #noise(id: string, seed: number): OrtTypes.Tensor {
+    let own = this.#noises.get(id);
+    if (own?.seed !== seed) {
+      own = { seed, tensor: new this.#runtime.ort.Tensor("float32", makeNoise(hashSeed(id, seed)), [NOISE_LENGTH]) };
+      this.#noises.set(id, own);
+    }
+    return own.tensor;
   }
 
   /** Reads the models that are not there yet. */

@@ -900,6 +900,7 @@ describe("voicebank handling that matches OpenUtau", () => {
     models: Partial<Record<Exclude<keyof VoicebankSessions, "vb">, { inputs: string[]; outputs: Record<string, number | number[]> }>>,
     notes: RenderNote[],
     values: Partial<Record<keyof typeof PARAM, number>> = {},
+    seed?: number,
   ) => {
     class Tensor {
       constructor(readonly type: string, readonly data: ArrayLike<number | bigint>, readonly dims: readonly number[]) {}
@@ -925,7 +926,7 @@ describe("voicebank handling that matches OpenUtau", () => {
       ]),
     );
     const parameters = Object.entries(values).map(([k, v]) => ({ id: PARAM[k as keyof typeof PARAM], control_hz: 100, values: [v] }));
-    const request = { sample_rate: 48000, length: notes.at(-1)!.end, notes, parameters, state: null };
+    const request = { sample_rate: 48000, length: notes.at(-1)!.end, notes, parameters, state: seed === undefined ? null : { voicebank: "a.zip", seed } };
     const rendered = await synthesizePhrase({ ort: { Tensor } } as unknown as WebGpuRuntime, { vb, ...sessions } as unknown as VoicebankSessions, request, {
       signal: new AbortController().signal,
       progress: () => {},
@@ -1274,6 +1275,8 @@ describe("voicebank handling that matches OpenUtau", () => {
     expect(loud.audio[0].findIndex((x, i) => Math.abs(x - even.audio[0][i]) > 1e-4) - 24000 - loud.lead).toBeLessThan(3);
     expect(loud.audio[0].findIndex((x, i) => Math.abs(x - even.audio[0][i]) > 1e-4)).toBeGreaterThanOrEqual(24000 + loud.lead);
     expect(loud.fed.acoustic.noise.every((x, i) => x === even.fed.acoustic.noise[i])).toBe(true);
+    const reseeded = await runPhrase(vb, noisy, two(0.65), { GENDER: 1 }, 1);
+    expect(reseeded.fed.acoustic.noise).not.toEqual(even.fed.acoustic.noise);
     expect(loud.fed.acoustic.gender[0]).toBeLessThan(0); // GENC: positive shifts the formants down
   });
 });
