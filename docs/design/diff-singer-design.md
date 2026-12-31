@@ -96,7 +96,7 @@ soraoto_dsp_diff_singer/
 - `InferenceSession` は、最後に使った音源とボコーダの組の分だけを `SessionStore`（`pipeline/sessions.ts`）に持つ。モデルを 1 つ読むたびに加えるので、読み込み中に要求が取り消されても、次の要求は残りのモデルだけを読む。
 - 音源が切り替わったときは、読み込みの途中だったものも含め、古いセッションをすべて `release()` してから新しいセッションを構築し、GPU VRAM の枯渇を防ぐ。
 - デバイスが失われたら（`device.lost`）、次の要求ですべてのセッションを解放し、読み直す。ONNX Runtime は、セッションが 1 つでも残っている間は失われたデバイスを使い続け、すべて解放すると新しいデバイスを取る。デバイスを取る前に §3.3 の検査を行う。
-- ONNX Runtime は、デバイスを取れなかった後と、セッションを作る途中で GPU プロセスが落ちた後は、二度とセッションを作れない（エラーを返し続けるか、Worker ごと止まる）。中からは直せないため、デバイスは最小のモデルのセッションで取り、それが失敗したら Worker を例外で終わらせる。ホストは Worker を 1 度だけ作り直し、同じフレーズをもう一度頼む（§31.16）。
+- ONNX Runtime は、デバイスを取れなかった後と、セッションを作る途中で例外が起きた後（GPU プロセスの異常終了、メモリの不足など）は、二度とセッションを作れない（エラーを返し続けるか、Worker ごと止まる）。中からは直せないため、デバイスを取るときと、モデルを読めなかったときに、最小のモデルでセッションを作ってみて、それも失敗したら Worker を例外で終わらせる。ホストは Worker を 1 度だけ作り直し、同じフレーズをもう一度頼む（§31.16）。
 
 ### 3.5 モデルの結果の再利用
 - モデルの出力を、`state.seed`、モデル、全入力（名前、型、形、値）の SHA-256 をキーにして `ResultCache` に持つ。入力が同じモデルは実行しない。`breathiness` だけを変えたときは、音素長、ピッチ、バリアンスの結果を使い、音響モデルから先だけを実行する。
@@ -172,4 +172,4 @@ soraoto_dsp_diff_singer/
 | ABI 適合 | `../soraoto_dsl/tools/soraoto-abi/soraoto_abi_check.py` | 静的検査＋`wasmtime` 動的検査（`dylink.0`, `simd128`, `shared-memory`, 非可変静的領域, ライフサイクル） |
 | GUI 検査 | `../soraoto_dsl/engine/ui/screen.ts` (`readScreen`) | `archive/ui/main.soraotoui` の構文・型・プロフィール整合 |
 | Renderer 単体 | `vitest` | ZIP オンデマンド展開、日本語音素化、メリスマ、`phoneme_offsets` 制約、曲線リサンプル、Sinc リサンプラ、モデルの結果の再利用と上限、取り消し後の再開、デバイスロスト、WebGPU 非対応エラー |
-| WebGPU E2E | Playwright (Chromium WebGPU 有効) | Blob URL Dedicated Worker＋COOP/COEP＋通信遮断下で `onnxruntime-web` WebGPU EP が実 ONNX モデルを推論し有限 PCM と `phonemes` を返すこと。GPU デバイスを破棄した後と、読み込みを取り消した後の要求が成功すること。ホストの実装の上で、読み込み中と推論中に GPU プロセスを落とした後の要求が成功すること |
+| WebGPU E2E | Playwright (Chromium WebGPU 有効) | Blob URL Dedicated Worker＋COOP/COEP＋通信遮断下で `onnxruntime-web` WebGPU EP が実 ONNX モデルを推論し有限 PCM と `phonemes` を返すこと。GPU デバイスを破棄した後と、読み込みを取り消した後の要求が成功すること。ホストの実装の上で、読み込み中と推論中に GPU プロセスを落とした後と、読み込み中にメモリの確保が失敗した後の要求が成功すること |

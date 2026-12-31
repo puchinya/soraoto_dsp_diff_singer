@@ -1,4 +1,4 @@
-/** Kills the GPU process of the browser while models are read, and while one runs. The host's own renderer code (soraoto_dsl)
+/** Kills the GPU process of the browser while models are read, and while one runs, and lets a buffer fail while models are read. The host's own renderer code (soraoto_dsl)
  *  runs dist/diff-singer.soraotoplug here, as it has to start a new thread when ONNX Runtime does not work any more. */
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -19,12 +19,14 @@ const [hostJs, workerJs, pkg] = await Promise.all([
 ]);
 
 // The first use of the GPU after `/arm` waits until the server has killed the GPU process, so it dies in the middle of the work.
+// Without a kill, that use fails as if there were no memory left.
 const hook = `
   const { createBuffer } = GPUDevice.prototype;
   GPUDevice.prototype.createBuffer = function (...args) {
     const ask = new XMLHttpRequest();
     ask.open("GET", "/use", false);
     ask.send();
+    if (ask.responseText === "fail") throw new RangeError("createBuffer failed, size is too large");
     return createBuffer.apply(this, args);
   };
 `;
@@ -57,7 +59,7 @@ window.run = async (when) => {
   }, { place: () => 0, done: () => resolve("done"), failed: resolve, progress }));
   let armed = false;
   const results = [await phrase(60, (share) => {
-    if (armed || share < (when === "reading" ? 0 : 0.5)) return;
+    if (armed || share < (when === "running" ? 0.5 : when === "full" ? 0.28 : 0)) return;
     armed = true;
     const ask = new XMLHttpRequest();
     ask.open("GET", "/arm", false);
@@ -68,11 +70,11 @@ window.run = async (when) => {
 };
 </script>`;
 
-async function crash(when: "reading" | "running") {
+async function crash(when: "reading" | "running" | "full") {
   const browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-webgpu"] });
   const cdp = await browser.newBrowserCDPSession();
   let armed = false;
-  let killed = 0;
+  let failures = 0;
   const server = createServer(async (req, res) => {
     const send = (type: string, body: string | Uint8Array) =>
       res.writeHead(200, { "Content-Type": type, "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }).end(body);
@@ -84,7 +86,8 @@ async function crash(when: "reading" | "running") {
     if (req.url === "/arm") armed = true;
     if (req.url === "/use" && armed) {
       armed = false;
-      killed++;
+      failures++;
+      if (when === "full") return send("text/plain", "fail");
       await cdp.send("Browser.crashGpuProcess").catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
@@ -96,8 +99,8 @@ async function crash(when: "reading" | "running") {
     await page.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}/`);
     await page.waitForFunction("window.run");
     const { results, threads } = await page.evaluate((w: string) => (globalThis as any).run(w), when);
-    console.log(`GPU process killed while ${when}:`, JSON.stringify({ killed, threads, results }));
-    if (killed !== 1) throw new Error("The GPU process was not killed");
+    console.log(when === "full" ? "No memory while reading:" : `GPU process killed while ${when}:`, JSON.stringify({ failures, threads, results }));
+    if (failures !== 1) throw new Error("The GPU did not fail");
     if (results[0] !== "done" && !/GPU device was lost/.test(results[0])) throw new Error(`Unclear reason: ${results[0]}`);
     if (results.slice(1).some((r: string) => r !== "done")) throw new Error("The renderer did not recover");
   } finally {
@@ -107,5 +110,5 @@ async function crash(when: "reading" | "running") {
 }
 
 // Each in a browser of its own, as Chromium gives no adapter any more after a few crashes.
-await Promise.all([crash("reading"), crash("running")]);
+await Promise.all([crash("reading"), crash("running"), crash("full")]);
 console.log("ALL GPU CRASH CHECKS PASSED!");

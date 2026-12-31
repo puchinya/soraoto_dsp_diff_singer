@@ -42,7 +42,8 @@ const SMALLEST_MODEL = Uint8Array.from([
 /** Ends the thread with an error. The host then starts a new one, and asks for the phrase again (§31.16). */
 function endThread(cause: unknown): Promise<never> {
   setTimeout(() => {
-    throw new Error("ONNX Runtime does not work any more after the GPU failed.", { cause });
+    // The host gets only the text.
+    throw new Error(`ONNX Runtime does not work any more: ${cause instanceof Error ? cause.message : cause}`);
   });
   return new Promise(() => {});
 }
@@ -84,12 +85,15 @@ export async function initWebGpuRuntime(host: RendererHost): Promise<WebGpuRunti
   const create = (bytes: Uint8Array) =>
     ort.InferenceSession.create(bytes, { executionProviders: ["webgpu"], graphOptimizationLevel: "all" });
 
-  /** Takes a device. A model that cannot fail by itself shows whether ONNX Runtime still works: once it got no device,
-   *  or lost it while it made a session, each later session fails, or blocks the thread. */
+  /** Makes a session of a model that cannot fail by itself. If it fails, ONNX Runtime is broken: after it got no device,
+   *  or stopped in the middle of making a session, each later session fails, or blocks the thread. */
+  const probe = () => create(SMALLEST_MODEL);
+
+  /** Takes a device. */
   const start = async () => {
     await requireWebGpu();
     try {
-      first = await create(SMALLEST_MODEL);
+      first = await probe();
     } catch (e) {
       return endThread(e);
     }
@@ -112,7 +116,13 @@ export async function initWebGpuRuntime(host: RendererHost): Promise<WebGpuRunti
     },
     async createSession(modelBytes: Uint8Array) {
       if (!first) await start();
-      return create(modelBytes);
+      try {
+        return await create(modelBytes);
+      } catch (e) {
+        const session = await probe().catch(() => endThread(e));
+        await session.release();
+        throw e;
+      }
     },
     async releaseSessions(sessions: ort.InferenceSession[]) {
       const all = first ? [first, ...sessions] : sessions;
