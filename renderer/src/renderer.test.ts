@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { deflateRawSync } from "node:zlib";
-import { buildPhraseSequence, preparePhraseLanguages } from "./phonemizer/index.ts";
+import { buildPhraseSequence, endFrame, preparePhraseLanguages } from "./phonemizer/index.ts";
 import { katakanaToHiragana, phonemizeJapaneseSyllable } from "./phonemizer/ja.ts";
 import { buildBasePitchMidi, resamplePaddedCurve, sampleParamFrames, scaleOpenUtauGender } from "./pipeline/curves.ts";
 import { legacySpeedupForSteps, synthesizePhrase, type VoicebankSessions } from "./pipeline/synth.ts";
-import { defaultTokenDurations, resolveTiming } from "./pipeline/timing.ts";
+import { alignPredictedDurations, defaultTokenDurations, resolveTiming } from "./pipeline/timing.ts";
 import { resampleAudio } from "./resample.ts";
 import { DeterministicRng, hashSeed } from "./rng.ts";
 import { EXPRESSION_PITCH, PARAM, type RenderNote } from "./types.ts";
@@ -155,7 +155,7 @@ describe("Japanese phonemizer & timing", () => {
     expect(seq.notePhonemes[0].phonemes).toEqual(["s", "a"]);
     expect(seq.notePhonemes[1].phonemes).toEqual(["a"]);
 
-    const durs = defaultTokenDurations(seq, 1.0);
+    const durs = defaultTokenDurations(seq);
     const resolved = resolveTiming(notes, seq, durs, sr, vb.config.frameHz, 48000);
 
     expect(resolved.leadSamples).toBeGreaterThan(0);
@@ -196,7 +196,7 @@ describe("Japanese phonemizer & timing", () => {
     const seq = buildPhraseSequence(gated, sr, frameHz, vb);
     // buildPhraseSequence omits trailing SP (OpenUtau dsdur format) and inserts SPs for 50 ms gaps (leading + 2 gaps = 3)
     expect(seq.tokens.filter((t) => t === "SP").length).toBe(3);
-    const durs = defaultTokenDurations(seq, 1.0);
+    const durs = defaultTokenDurations(seq);
     const resolved = resolveTiming(gated, seq, durs, sr, frameHz, 3 * 24000);
     // ...but resolveTiming prunes collapsed internal SPs, leaving only leading & trailing SP,
     // and groups wordDiv in OpenUtau PaddedWordDivAndDur order ([SP,s], [a,k], [u,r], [a], [SP])!
@@ -219,7 +219,7 @@ describe("Japanese phonemizer & timing", () => {
     expect(legSeq.tokens).toEqual(["SP", "s", "a", "k", "u", "r", "a"]);
     expect(legSeq.wordDiv).toEqual(BigInt64Array.from([2n, 2n, 2n, 1n]));
     expect(legSeq.phMidi).toEqual(BigInt64Array.from([60n, 60n, 60n, 60n, 62n, 62n, 64n]));
-    const legRes = resolveTiming(legato, legSeq, defaultTokenDurations(legSeq, 1.0), sr, frameHz, 3 * 19200);
+    const legRes = resolveTiming(legato, legSeq, defaultTokenDurations(legSeq), sr, frameHz, 3 * 19200);
     // PaddedNoteTimeline: head rest (ends at note 0 start = 0s, covering SP + 's'), 3 notes, tail rest
     expect(Array.from(legRes.noteRest)).toEqual([1, 0, 0, 0, 1]);
     expect(Array.from(legRes.noteMidi)).toEqual([60, 60, 62, 64, 64]);
@@ -233,7 +233,7 @@ describe("Japanese phonemizer & timing", () => {
       { start: 23760, end: 42000, pitch: 62, velocity: 0.8, lyric: { surface: "い", reading: "い", language: "ja-JP", index: 0, count: 1, word_after: true, phrase_start: false, phrase_end: true }, phonemes: [], curves: [] },
     ];
     const rSeq = buildPhraseSequence(restNotes, sr, frameHz, vb);
-    const rRes = resolveTiming(restNotes, rSeq, defaultTokenDurations(rSeq, 1.0), sr, frameHz, 42000);
+    const rRes = resolveTiming(restNotes, rSeq, defaultTokenDurations(rSeq), sr, frameHz, 42000);
     expect(rRes.tokens).toEqual(["SP", "a", "SP", "i", "SP"]);
 
     // 3. Long 20-note phrase keeps end alignment within +-1 frame (no cumulative rounding drift).
@@ -247,7 +247,7 @@ describe("Japanese phonemizer & timing", () => {
       curves: [],
     }));
     const lSeq = buildPhraseSequence(longNotes, sr, frameHz, vb);
-    const lRes = resolveTiming(longNotes, lSeq, defaultTokenDurations(lSeq, 1.0), sr, frameHz, 20 * 16000);
+    const lRes = resolveTiming(longNotes, lSeq, defaultTokenDurations(lSeq), sr, frameHz, 20 * 16000);
     expect(lRes.tokens.filter((t) => t === "SP").length).toBe(2); // leading + trailing only
     // Frame index where the last phoneme ends must match last note end within 1 frame.
     const framesBeforeTrailingSp = lRes.totalFrames - Number(lRes.tokenDurFrames.at(-1)!);
@@ -373,7 +373,7 @@ describe("curves, RNG, resampler, and WebGPU guard", () => {
     expect(seq.notePhonemes[0].consonantCount).toBe(1); // "k" precedes, "y" + "a" start the note
     expect(seq.wordDiv).toEqual(BigInt64Array.from([2n, 2n, 1n, 1n])); // [SP, k], [y, a], [SP], [a]
 
-    const res = resolveTiming(notes, seq, defaultTokenDurations(seq, 1.0), sr, vb.config.frameHz, 48000);
+    const res = resolveTiming(notes, seq, defaultTokenDurations(seq), sr, vb.config.frameHz, 48000);
     // OpenUtau headFrames = 8, tailFrames = 8
     expect(res.tokenDurFrames[0]).toBe(8n);
     expect(res.tokenDurFrames[res.tokenDurFrames.length - 1]).toBe(8n);
@@ -625,29 +625,29 @@ describe("voicebank handling that matches OpenUtau", () => {
     const broken = await load({
       "dsconfig.yaml": "acoustic: acoustic.onnx\nmel_base: e\nvocoder: other.onnx\n",
       "other.onnx": model,
-      "dsvocoder/vocoder.yaml": "model: gone.onnx\nhop_size: 256\n",
+      "dsvocoder/vocoder.yaml": "model: gone.onnx\npitch_controllable: true\n",
     });
     // Without `model`, the settings belong to the model beside them.
-    const unnamed = await load({ "dsvocoder/vocoder.yaml": "hop_size: 256\nmel_base: e\n", "dsvocoder/vocoder.onnx": model });
-    expect([unnamed.config.vocoderPath, unnamed.config.hopSize, unnamed.config.vocoderMelBase]).toEqual(["dsvocoder/vocoder.onnx", 256, "e"]);
+    const unnamed = await load({ "dsvocoder/vocoder.yaml": "pitch_controllable: true\nmel_base: e\n", "dsvocoder/vocoder.onnx": model });
+    expect([unnamed.config.vocoderPath, unnamed.config.vocoderPitchControllable, unnamed.config.vocoderMelBase]).toEqual(["dsvocoder/vocoder.onnx", true, "e"]);
     // OpenUtau reads model.onnx when `model` is omitted. The other models of the voicebank are never the vocoder.
-    const settings = "hop_size: 256\n";
+    const settings = "pitch_controllable: true\n";
     const selected = async (files: Record<string, string | Uint8Array>) => {
-      const { vocoderPath, hopSize } = (await load(files)).config;
-      return [vocoderPath, hopSize];
+      const { vocoderPath, vocoderPitchControllable } = (await load(files)).config;
+      return [vocoderPath, vocoderPitchControllable];
     };
-    expect(await selected({ "dsvocoder/vocoder.yaml": settings, "dsvocoder/extra.onnx": model, "dsvocoder/model.onnx": model })).toEqual(["dsvocoder/model.onnx", 256]);
-    expect(await selected({ "vocoder.yaml": settings, "vocoder.onnx": model })).toEqual(["vocoder.onnx", 256]);
-    expect(await selected({ "dsconfig.yaml": "acoustic: model.onnx\n", "model.onnx": model, "vocoder.yaml": settings })).toEqual(["vocoder.onnx", 256]);
-    expect(await selected({ "dsconfig.yaml": "acoustic: model.onnx\n", "model.onnx": model, "dsvocoder/vocoder.yaml": settings, "dsvocoder/vocoder.onnx": model })).toEqual(["dsvocoder/vocoder.onnx", 256]);
+    expect(await selected({ "dsvocoder/vocoder.yaml": settings, "dsvocoder/extra.onnx": model, "dsvocoder/model.onnx": model })).toEqual(["dsvocoder/model.onnx", true]);
+    expect(await selected({ "vocoder.yaml": settings, "vocoder.onnx": model })).toEqual(["vocoder.onnx", true]);
+    expect(await selected({ "dsconfig.yaml": "acoustic: model.onnx\n", "model.onnx": model, "vocoder.yaml": settings })).toEqual(["vocoder.onnx", true]);
+    expect(await selected({ "dsconfig.yaml": "acoustic: model.onnx\n", "model.onnx": model, "dsvocoder/vocoder.yaml": settings, "dsvocoder/vocoder.onnx": model })).toEqual(["dsvocoder/vocoder.onnx", true]);
     const nested = { "bank/dsconfig.yaml": "acoustic: acoustic.onnx\nvocoder: vocoder.yaml\n", "bank/acoustic.onnx": model, "bank/phonemes.txt": "SP\na\n", "bank/vocoder.yaml": settings };
     await expect(loadVoicebank(makeZip(Object.entries(nested).map(([path, body]) => ({ path, body }))))).rejects.toThrow(/No vocoder found/);
-    expect(await selected({ "dsconfig.yaml": "acoustic: acoustic.onnx\nvocoder: nsf\n", "nsf/vocoder.yaml": settings, "nsf/nsf.onnx": model })).toEqual(["nsf/nsf.onnx", 256]);
-    expect([broken.config.vocoderPath, broken.config.hopSize, broken.config.vocoderMelBase]).toEqual(["other.onnx", 512, "e"]);
+    expect(await selected({ "dsconfig.yaml": "acoustic: acoustic.onnx\nvocoder: nsf\n", "nsf/vocoder.yaml": settings, "nsf/nsf.onnx": model })).toEqual(["nsf/nsf.onnx", true]);
+    expect([broken.config.vocoderPath, broken.config.vocoderPitchControllable, broken.config.vocoderMelBase]).toEqual(["other.onnx", false, "e"]);
     // A vocoder that the user chose comes before both (specification §5).
-    const external = makeZip([{ path: "vocoder.yaml", body: "model: x.onnx\nhop_size: 256\n" }, { path: "x.onnx", body: new Uint8Array([7]) }]);
+    const external = makeZip([{ path: "vocoder.yaml", body: "model: x.onnx\npitch_controllable: true\n" }, { path: "x.onnx", body: new Uint8Array([7]) }]);
     const chosen = await load({ "dsvocoder/vocoder.yaml": "model: v.onnx\n", "dsvocoder/v.onnx": model }, external);
-    expect([Array.from(chosen.externalVocoder!.bytes), chosen.config.hopSize]).toEqual([[7], 256]);
+    expect([Array.from(chosen.externalVocoder!.bytes), chosen.config.vocoderPitchControllable]).toEqual([[7], true]);
   });
 
   it("uses only the dictionary of the language, and the untagged one without it", async () => {
@@ -864,5 +864,230 @@ describe("voicebank handling that matches OpenUtau", () => {
     expect(() => speakerEmbeddingLane(vb, "acoustic", { speaker: "short" }, 0, 1)).toThrow(/"short".*too short/);
     const none = await load({});
     expect(() => speakerEmbeddingLane(none, "acoustic", null, 0, 1)).toThrow(/no speakers/);
+  });
+
+  /** Runs a phrase on fake models that record what they are fed. `outputs` gives the value or values that a model returns. */
+  const runPhrase = async (
+    vb: Awaited<ReturnType<typeof load>>,
+    models: Partial<Record<Exclude<keyof VoicebankSessions, "key" | "vb" | "dispose">, { inputs: string[]; outputs: Record<string, number | number[]> }>>,
+    notes: RenderNote[],
+    values: Partial<Record<keyof typeof PARAM, number>> = {},
+  ) => {
+    class Tensor {
+      constructor(readonly type: string, readonly data: ArrayLike<number | bigint>, readonly dims: readonly number[]) {}
+    }
+    const fed: Record<string, Record<string, number[]>> = {};
+    const all = { acoustic: { inputs: ["f0"], outputs: { mel: 0 } }, vocoder: { inputs: ["mel", "f0"], outputs: { waveform: 0 } }, ...models };
+    const sessions = Object.fromEntries(
+      Object.entries(all).map(([name, { inputs, outputs }]) => [
+        name,
+        {
+          inputNames: inputs,
+          async run(feeds: Record<string, Tensor>) {
+            fed[name] = Object.fromEntries(Object.entries(feeds).map(([k, t]) => [k, Array.from(t.data, Number)]));
+            const length = Object.values(feeds)[0].dims[1];
+            return Object.fromEntries(
+              Object.entries(outputs).map(([k, v]) => {
+                const data = typeof v === "number" ? new Float32Array(length).fill(v) : Float32Array.from(v);
+                return [k, new Tensor("float32", data, [1, data.length])];
+              }),
+            );
+          },
+        },
+      ]),
+    );
+    const parameters = Object.entries(values).map(([k, v]) => ({ id: PARAM[k as keyof typeof PARAM], control_hz: 100, values: [v] }));
+    const request = { sample_rate: 48000, length: notes.at(-1)!.end, notes, parameters, state: null };
+    const rendered = await synthesizePhrase({ ort: { Tensor } } as unknown as WebGpuRuntime, { vb, ...sessions } as unknown as VoicebankSessions, request, {
+      signal: new AbortController().signal,
+      progress: () => {},
+    });
+    return { fed, phonemes: rendered.phonemes };
+  };
+
+  const cat = () =>
+    load({
+      "phonemes.txt": "SP\nAP\na\nk\ns\nt\ny\n",
+      "dsdur/dsdict.yaml":
+        "symbols:\n  - { symbol: a, type: vowel }\n  - { symbol: k, type: stop }\n  - { symbol: s, type: fricative }\n  - { symbol: t, type: stop }\n  - { symbol: y, type: semivowel }\n" +
+        "entries:\n  - { grapheme: cat, phonemes: [k, a, t] }\n  - { grapheme: sat, phonemes: [s, a, t] }\n  - { grapheme: kya, phonemes: [k, y, a] }\n",
+    });
+
+  it("divides a note by the predicted durations, not evenly", async () => {
+    const vb = await cat();
+    const frameSec = 512 / 44100;
+    const place = (notes: RenderNote[], frames: number[]) => {
+      const seq = buildPhraseSequence(notes, 48000, vb.config.durFrameHz, vb);
+      const { phonemes } = resolveTiming(notes, seq, alignPredictedDurations(seq, frames, vb.config.durFrameHz), 48000, vb.config.frameHz, notes.at(-1)!.end);
+      return phonemes.map((p) => [p.phoneme, p.start / 48000, p.end / 48000] as const);
+    };
+    const expectPlaced = (actual: ReturnType<typeof place>, expected: [string, number, number][]) => {
+      expect(actual.map((p) => p[0])).toEqual(expected.map((p) => p[0]));
+      actual.forEach((p, i) => [1, 2].forEach((k) => expect(p[k]).toBeCloseTo(expected[i][k] as number, 4)));
+    };
+    // DiffSingerBasePhonemizer.ProcessPart: the consonant before the first note keeps 6 frames; [a t] fills 1 s as 95 : 5.
+    expectPlaced(place([note("cat", 0, 48000)], [40, 6, 95, 5]), [
+      ["k", -6 * frameSec, 0],
+      ["a", 0, 0.95],
+      ["t", 0.95, 1],
+    ]);
+    // Up to the next note, [a t s] is one word: 80 : 5 : 15.
+    expectPlaced(place([note("cat", 0, 48000), note("sat", 48000, 72000)], [40, 6, 80, 5, 15, 30, 10]), [
+      ["k", -6 * frameSec, 0],
+      ["a", 0, 0.8],
+      ["t", 0.8, 0.85],
+      ["s", 0.85, 1],
+      ["a", 1, 1.375],
+      ["t", 1.375, 1.5],
+    ]);
+    // A glide starts the note, and takes its predicted share.
+    expectPlaced(place([note("kya", 0, 48000)], [40, 6, 10, 90]), [
+      ["k", -6 * frameSec, 0],
+      ["y", 0, 0.1],
+      ["a", 0.1, 1],
+    ]);
+    // After a rest, consonants keep their predicted length, as before the first note.
+    const rested = place([note("cat", 0, 24000), note("sat", 28800, 52800)], [40, 6, 45, 5, 20, 4, 45, 5]);
+    expect(rested[3][0]).toBe("s");
+    expect(rested[3][1]).toBeCloseTo(0.6 - 4 * frameSec, 4);
+    expect(rested[2][2]).toBeCloseTo(0.5, 4);
+
+    const seq = buildPhraseSequence([note("cat", 0, 48000)], 48000, vb.config.durFrameHz, vb);
+    // DurationsMsToFrames: 500 ms are 43.07 frames, and round(43.07 + 0.5) is 44; 1500 ms end at round(129.2 + 0.5) = 130.
+    expect(Array.from(seq.wordDurFrames)).toEqual([44n, 86n]);
+    expect([3, 4, 3.2, 3.7].map(endFrame)).toEqual([4, 4, 4, 4]); // halves go to the even number
+    const timing = resolveTiming([note("cat", 0, 48000)], seq, alignPredictedDurations(seq, [40, 6.3, 95, 5], vb.config.durFrameHz), 48000, vb.config.frameHz, 48000);
+    // Ends: SP 8, k 14.3, a 96.13, t 100.43, SP 108.43 frames. The notes: 14.3, 100.43 and 108.43.
+    expect(Array.from(timing.tokenDurFrames)).toEqual([8n, 7n, 82n, 4n, 8n]);
+    expect(Array.from(timing.noteDurFrames)).toEqual([15n, 86n, 8n]);
+    // A note shorter than a frame does not move the next one.
+    expect(place([note("cat", 0, 240), note("cat", 240, 48240)], [40, 6, 45, 5, 6, 95, 5])[4][1]).toBeCloseTo(0.005, 4);
+    expect(() => alignPredictedDurations(seq, [1, 2], 86)).toThrow(/returned 2 durations for 4 phonemes/);
+    // Without a duration model, the consonant at the end of a word is short too.
+    expect(defaultTokenDurations(seq)[3]).toBeCloseTo(0.065);
+  });
+
+  it("keeps the order and the bounds of phonemes with offsets, in very short notes and in notes that start together", async () => {
+    const vb = await cat();
+    const shift = (n: RenderNote): RenderNote => ({ ...n, phonemes: [{ index: 1, offset: 9000 }, { index: 2, offset: -9000 }] });
+    const phrases = [
+      [shift(note("cat", 0, 48000)), shift(note("sat", 48000, 72000))],
+      [note("cat", 0, 3), note("sat", 3, 6), note("kya", 6, 24000)],
+      [note("cat", 0, 48000), note("sat", 0, 48000), note("kya", 48000, 72000)],
+    ];
+    for (const notes of phrases) {
+      const seq = buildPhraseSequence(notes, 48000, vb.config.durFrameHz, vb);
+      for (const frames of [seq.tokens.map(() => 7), seq.tokens.map(() => 0)]) {
+        const t = resolveTiming(notes, seq, alignPredictedDurations(seq, frames, vb.config.durFrameHz), 48000, vb.config.frameHz, notes.at(-1)!.end);
+        expect(t.phonemes.length).toBe(9 - (3 - notes.length) * 3);
+        t.phonemes.forEach((p, i) => {
+          expect(p.end).toBeGreaterThan(p.start);
+          expect(p.base_end).toBeGreaterThan(p.base_start);
+          expect(p.start).toBeGreaterThanOrEqual(-t.leadSamples);
+          const next = t.phonemes[i + 1];
+          if (next?.note === p.note) expect(next.start).toBeGreaterThanOrEqual(p.end);
+        });
+      }
+    }
+    // Together: the first note is filled by its own phonemes, although no time passes until the next note starts.
+    const seq = buildPhraseSequence(phrases[2], 48000, vb.config.durFrameHz, vb);
+    const t = resolveTiming(phrases[2], seq, alignPredictedDurations(seq, [40, 6, 95, 5, 5, 95, 5, 6, 10, 90], vb.config.durFrameHz), 48000, vb.config.frameHz, 72000);
+    expect(t.phonemes[2].start).toBeCloseTo(0.95 * 48000, -1);
+
+    // Without a duration model: the vowel still gets what the short consonant leaves, and the next onset does not move.
+    const byDefault = (notes: RenderNote[]) => {
+      const s = buildPhraseSequence(notes, 48000, vb.config.durFrameHz, vb);
+      return resolveTiming(notes, s, defaultTokenDurations(s), 48000, vb.config.frameHz, notes.at(-1)!.end).phonemes;
+    };
+    // The word is [a t s], of which the note has [a t]: 1 - 2 * 0.065 to 0.065.
+    expect(byDefault(phrases[2])[2].start).toBeCloseTo((0.87 / 0.935) * 48000, -1);
+    expect(byDefault([note("cat", 0, 240), note("kya", 240, 48240)]).find((p) => p.phoneme === "y")!.base_start).toBe(240);
+  });
+
+  it("gives velocity to the acoustic model only", async () => {
+    const vb = await cat();
+    const models = {
+      duration: { inputs: ["ph_midi"], outputs: { ph_dur_pred: [40, 6, 95, 5] } },
+      acoustic: { inputs: ["f0", "velocity"], outputs: { mel: 0 } },
+    };
+    const normal = await runPhrase(vb, models, [note("cat", 0, 48000)]);
+    const fast = await runPhrase(vb, models, [note("cat", 0, 48000)], { VELOCITY: 2 });
+    expect(fast.phonemes).toEqual(normal.phonemes);
+    expect([normal.fed.acoustic.velocity[0], fast.fed.acoustic.velocity[0]]).toEqual([1, 2]);
+  });
+
+  it("limits depth to max_depth instead of scaling it", async () => {
+    const depth = async (cfg: string, inputs: string[], values: Parameters<typeof runPhrase>[3]) => {
+      const vb = await load({ "dsconfig.yaml": `acoustic: acoustic.onnx\n${cfg}` });
+      const { fed } = await runPhrase(vb, { acoustic: { inputs: ["f0", ...inputs], outputs: { mel: 0 } } }, [note("か", 0, 24000)], values);
+      return [fed.acoustic.depth[0], fed.acoustic.speedup?.[0]];
+    };
+    // DiffSingerRenderer.Render: Math.Min(depth, maxDepth), or 1.0 without use_variable_depth.
+    const flow = "use_continuous_acceleration: true\nuse_variable_depth: true\nmax_depth: 0.6\n";
+    expect((await depth(flow, ["depth", "steps"], { DEPTH: 0.5 }))[0]).toBeCloseTo(0.5);
+    expect((await depth(flow, ["depth", "steps"], {}))[0]).toBeCloseTo(0.6);
+    expect((await depth("use_continuous_acceleration: true\nmax_depth: 0.6\n", ["depth", "steps"], { DEPTH: 0.5 }))[0]).toBe(1);
+    // Diffusion: 500 / 20 = 25, and 600 / 7 = 85, which goes 7 times into 600.
+    const diffusion = "use_shallow_diffusion: true\nmax_depth: 600\n";
+    expect(await depth(diffusion, ["depth", "speedup"], { DEPTH: 0.5 })).toEqual([500, 25]);
+    expect(await depth(diffusion, ["depth", "speedup"], { STEPS: 7 })).toEqual([595, 85]);
+    // DsConfig leaves a missing max_depth at 0.
+    expect((await depth("use_continuous_acceleration: true\nuse_variable_depth: true\n", ["depth", "steps"], {}))[0]).toBe(0);
+    await expect(load({ "dsconfig.yaml": "acoustic: acoustic.onnx\nuse_variable_depth: true\nmax_depth: -1\n" })).rejects.toThrow(/max_depth/);
+  });
+
+  it("rejects a vocoder that reads the mel spectrogram in another way, and names the settings", async () => {
+    const withVocoder = (vocoder: string, voicebank = "") =>
+      load({
+        "dsconfig.yaml": `acoustic: acoustic.onnx\n${voicebank}`,
+        "dsvocoder/vocoder.yaml": `model: v.onnx\n${vocoder}`,
+        "dsvocoder/v.onnx": model,
+      });
+    for (const setting of ["sample_rate: 48000", "hop_size: 256", "win_size: 1024", "fft_size: 1024", "num_mel_bins: 80", "mel_fmin: 0", "mel_fmax: 8000", "mel_scale: htk"]) {
+      const [key, value] = setting.split(": ");
+      await expect(withVocoder(setting)).rejects.toThrow(new RegExp(`does not fit.*${key} \\(vocoder ${value}, voicebank`));
+      await expect(withVocoder("", setting)).rejects.toThrow(new RegExp(`does not fit.*${key} \\(vocoder .*, voicebank ${value}\\)`));
+      await withVocoder(setting, setting);
+    }
+    await expect(withVocoder('hop_size: "256"')).rejects.toThrow(/hop_size \(vocoder 256/);
+    // Only the base can be converted.
+    expect((await withVocoder("mel_base: e", "mel_base: 10")).config.vocoderMelBase).toBe("e");
+    await expect(withVocoder("mel_base: 2")).rejects.toThrow(/mel_base in dsvocoder\/vocoder.yaml/);
+    await expect(withVocoder("mel_scale: bark")).rejects.toThrow(/mel_scale in dsvocoder\/vocoder.yaml/);
+    await expect(withVocoder("num_mel_bins: 256", "num_mel_bins: 256")).rejects.toThrow(/between 1 and 255/);
+
+    // The vocoder of the user is the one that counts, not the bundled one.
+    const bad = { "dsvocoder/vocoder.yaml": "model: v.onnx\nhop_size: 256\n", "dsvocoder/v.onnx": model };
+    const zip = (yaml: string) => makeZip([{ path: "vocoder.yaml", body: `model: x.onnx\n${yaml}` }, { path: "x.onnx", body: model }]);
+    await load(bad, zip(""));
+    await load(bad, new Blob([model]));
+    const other = makeZip([{ path: "dsconfig.yaml", body: "model: x.onnx\nmel_base: 2\n" }, { path: "x.onnx", body: model }]);
+    await expect(load({}, other)).rejects.toThrow(/mel_base in dsconfig.yaml/);
+    await expect(load({}, zip("hop_size: 256\n"))).rejects.toThrow(/hop_size \(vocoder 256, voicebank 512\)/);
+  });
+
+  it("does not replace predictions that are missing", async () => {
+    const vb = await load({});
+    const notes = [note("か", 0, 24000)];
+    const acoustic = { inputs: ["f0", "energy", "tension"], outputs: { mel: 0 } };
+    await expect(runPhrase(vb, { acoustic }, notes)).rejects.toThrow(/needs energy, tension, but the voicebank has no variance model/);
+    await expect(runPhrase(vb, { acoustic, variance: { inputs: ["pitch"], outputs: { energy_pred: -20 } } }, notes)).rejects.toThrow(/needs tension, but the variance model does not predict it/);
+    const { fed } = await runPhrase(vb, { acoustic, variance: { inputs: ["pitch"], outputs: { energy_pred: -20, tension_pred: 1 } } }, notes);
+    expect([fed.acoustic.energy[0], fed.acoustic.tension[0]]).toEqual([-20, 1]);
+    await expect(runPhrase(vb, { pitch: { inputs: ["pitch"], outputs: { pitch_pred: [60] } } }, notes)).rejects.toThrow(/pitch model returned 1 frames/);
+  });
+
+  it("takes the output of the pitch model as absolute pitch, and adds the bend once", async () => {
+    const vb = await load({});
+    const bent: RenderNote = { ...note("か", 0, 48000), curves: [{ expression: EXPRESSION_PITCH, points: [[0, 2], [48000, 2]] }] };
+    // DiffSingerPitch.Process uses the output as tones. 10 is a very low note, not a difference of 10 semitones.
+    for (const tone of [10, 64]) {
+      const { fed } = await runPhrase(vb, { pitch: { inputs: ["pitch", "retake"], outputs: { pitch_pred: tone } } }, [bent]);
+      const f0 = fed.vocoder.f0;
+      const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
+      expect(f0[Math.floor(f0.length / 2)]).toBeCloseTo(hz(tone + 2), 2);
+      expect(f0[0]).toBeCloseTo(hz(tone), 2); // before the note
+      expect(new Set(fed.pitch.pitch)).toEqual(new Set([60]));
+    }
   });
 });

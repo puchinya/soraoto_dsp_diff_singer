@@ -115,16 +115,16 @@ soraoto_dsp_diff_singer/
 5. メリスマ（`lyric.index > 0`）は直前音符の末尾母音を延長音素として接続する。
 
 ### 4.3 推論ステージとフレーム座標
-- ボコーダの `sample_rate`（通常 44,100 Hz）と `hop_size`（通常 512）からフレームレート `frame_hz = vocoder_sr / hop_size` を定める。
+- `dsconfig.yaml` の `sample_rate`（通常 44,100 Hz）と `hop_size`（通常 512）からフレームレート `frame_hz = sample_rate / hop_size` を定める。ボコーダの設定が違えば、読み込み時にエラーにする（製品仕様 §6.1）。
 - 各ステージの入出力テンソル名は、OpenUtau DiffSinger v2 の標準仕様と各モデルの `session.inputNames` / `session.outputNames` イントロスペクションを組み合わせて動的に適応する：
   1. **Linguistic + Duration (`linguistic.onnx` + `dur.onnx`)**
      - 入力: `tokens`, `word_div`, `word_dur`, `languages`（多言語モデル時）, `spk_embed`（マルチ話者時）
-     - 出力: `ph_dur`（秒） → 既定の音素境界 (`base_start`, `base_end`) を算出。
+     - 出力: `ph_dur`（フレーム） → `alignPredictedDurations` で語ごとの時間に比例配分し（製品仕様 §6.2）、既定の音素境界 (`base_start`, `base_end`) を算出。
      - ここで `request.notes[].phonemes` の `offset`（サンプル単位）を適用し、順序保持・最小 1 サンプル長・先行子音の `lead` を確定し、調整後 `ph_dur` を次段へ渡す。
   2. **Pitch (`pitch.onnx`)**
      - 入力: `encoder_out` / `ph_dur` / `note_midi` / `note_rest` / `note_dur` / `pitch` / `expr` / `retake` / `steps`
-     - 出力: `f0_pred`（フレーム単位の MIDI 音高または Hz）
-     - `note.curves` の `expression: 1`（半音相対ピッチベンド）をフレーム単位へ補間し、`f0` に加算反映する。
+     - 出力: `f0_pred`（フレーム単位の絶対 MIDI 音高）
+     - `note.curves` の `expression: 1`（半音相対ピッチベンド）をフレーム単位へ補間し、`f0` に加算反映する。モデルの `pitch` 入力には `60` を渡し、ベンドを含めない。
   3. **Variance (`variance.onnx`, 任意)**
      - 入力: `encoder_out` / `ph_dur` / `pitch` / `retake` / `steps` / 各既定カーブ
      - 出力: `energy_pred`, `breathiness_pred`, `voicing_pred`, `tension_pred` 等

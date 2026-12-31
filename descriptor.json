@@ -221,7 +221,7 @@
    "list": false,
    "function": null,
    "display_precision": null,
-   "description": "Scales consonant speed; higher values shorten consonants and make articulation crisper."
+   "description": "Speech speed given to the acoustic model when the voicebank supports it; it does not change phoneme lengths."
   },
   {
    "id": 4,
@@ -401,7 +401,7 @@
    "list": false,
    "function": null,
    "display_precision": null,
-   "description": "Shallow diffusion depth for acoustic inference when supported by the voicebank."
+   "description": "Shallow diffusion depth, limited to the max_depth of the voicebank and used only when the voicebank supports it."
   },
   {
    "id": 10,

@@ -85,7 +85,7 @@ export interface LoadedVoicebank {
   dictPathByLang: Map<string, string>;
   /** Loads and caches the one dictionary that `lang` uses. */
   ensureLanguageLoaded(lang: string): Promise<PhonemeDictionary>;
-  externalVocoder: { bytes: Uint8Array; sampleRate: number; hopSize: number; numMelBins: number } | null;
+  externalVocoder: { bytes: Uint8Array } | null;
 }
 
 function asObj(v: YamlValue | undefined): Record<string, YamlValue> {
@@ -97,7 +97,8 @@ function asStr(v: YamlValue | undefined): string | null {
 }
 
 function asNum(v: YamlValue | undefined, fallback: number): number {
-  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  const n = typeof v === "string" && v.trim() ? Number(v) : v; // a quoted number is a number too
+  return typeof n === "number" && Number.isFinite(n) ? n : fallback;
 }
 
 function asBool(v: YamlValue | undefined, fallback = false): boolean {
@@ -314,6 +315,39 @@ export function speakerIndex(names: string[], suffix: string): number {
   });
 }
 
+/** How a model makes or reads a mel spectrogram. Defaults: OpenUtau DsConfig and DsVocoderConfig. */
+function melSettings(cfg: Record<string, YamlValue>, file: string) {
+  const mel = {
+    sample_rate: asNum(cfg.sample_rate, 44100),
+    hop_size: asNum(cfg.hop_size, 512),
+    win_size: asNum(cfg.win_size, 2048),
+    fft_size: asNum(cfg.fft_size, 2048),
+    num_mel_bins: asNum(cfg.num_mel_bins, 128),
+    mel_fmin: asNum(cfg.mel_fmin, 40),
+    mel_fmax: asNum(cfg.mel_fmax, 16000),
+    mel_scale: String(cfg.mel_scale ?? "slaney"),
+    mel_base: String(cfg.mel_base ?? "10") as "10" | "e",
+  };
+  const check = (ok: boolean, key: keyof typeof mel, rule: string) => {
+    if (!ok) throw new Error(`${key} in ${file} must be ${rule}, but it is ${mel[key]}.`);
+  };
+  check(mel.num_mel_bins >= 1 && mel.num_mel_bins <= 255, "num_mel_bins", "between 1 and 255");
+  check(mel.mel_base === "10" || mel.mel_base === "e", "mel_base", '"10" or "e"');
+  check(mel.mel_scale === "slaney" || mel.mel_scale === "htk", "mel_scale", '"slaney" or "htk"');
+  return mel;
+}
+
+/** A vocoder that reads the mel spectrogram in another way gives wrong pitch or noise. Only mel_base can be converted. */
+function checkVocoderMatches(acoustic: ReturnType<typeof melSettings>, vocoder: ReturnType<typeof melSettings>): void {
+  const wrong = (Object.keys(acoustic) as (keyof typeof acoustic)[]).filter((key) => {
+    const [a, v] = [acoustic[key], vocoder[key]];
+    return key !== "mel_base" && (typeof a === "number" && typeof v === "number" ? Math.abs(a - v) > 1e-5 : a !== v);
+  });
+  if (wrong.length === 0) return;
+  const list = wrong.map((key) => `${key} (vocoder ${vocoder[key]}, voicebank ${acoustic[key]})`).join(", ");
+  throw new Error(`The vocoder does not fit this voicebank: ${list}. Choose a vocoder made with the same settings as dsconfig.yaml.`);
+}
+
 export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | null): Promise<LoadedVoicebank> {
   const archive = await ZipArchive.open(voicebankBlob);
   const rootConfigPath = findFirst(archive, ["dsconfig.yaml", "dsmain/dsconfig.yaml"]);
@@ -347,9 +381,9 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     }
   }
 
-  let sampleRate = asNum(rootCfg.sample_rate, 44100);
-  let hopSize = asNum(rootCfg.hop_size, 512);
-  let numMelBins = asNum(rootCfg.num_mel_bins, 128);
+  const sampleRate = asNum(rootCfg.sample_rate, 44100);
+  const hopSize = asNum(rootCfg.hop_size, 512);
+  const numMelBins = asNum(rootCfg.num_mel_bins, 128);
   const acousticFrameHz = sampleRate / hopSize;
   const moduleFrameHz = (cfg: Record<string, YamlValue>) => {
     const sr = asNum(cfg.sample_rate, sampleRate);
@@ -361,17 +395,12 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   const varianceFrameHz = moduleFrameHz(varCfg);
   const useContinuousAcceleration = asBool(rootCfg.use_continuous_acceleration);
   const useVariableDepth = asBool(rootCfg.use_variable_depth, asBool(rootCfg.use_shallow_diffusion));
-  const rawMaxDepth = asNum(rootCfg.max_depth, 1.0);
-  const maxDepth = useContinuousAcceleration
-    ? rawMaxDepth
-    : rawMaxDepth > 1.0
-      ? rawMaxDepth / 1000.0
-      : rawMaxDepth;
-  // Both dsconfig.yaml and vocoder.yaml mean 10 when they do not say it.
-  const parseMelBase = (v: YamlValue | undefined): "e" | "10" => (v === "e" ? "e" : "10");
-  const acousticMelBase = parseMelBase(rootCfg.mel_base);
-  let vocoderMelBase: "e" | "10" = acousticMelBase;
-  let vocoderPitchControllable = false;
+  // Steps out of 1000 for the older models.
+  const maxDepth = asNum(rootCfg.max_depth, 0) / (useContinuousAcceleration ? 1 : 1000);
+  if (useVariableDepth && maxDepth < 0) {
+    throw new Error("Invalid DiffSinger voicebank: max_depth in dsconfig.yaml must not be negative.");
+  }
+  const acousticMel = melSettings(rootCfg, "dsconfig.yaml");
   const augArgs = asObj(rootCfg.augmentation_args);
   const rps = asObj(augArgs.random_pitch_shifting);
   const rawRange = Array.isArray(rps.range) ? rps.range : null;
@@ -419,6 +448,8 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
 
   // Bundled vocoder detection
   let vocoderPath: string | null = null;
+  let vocoderCfg: Record<string, YamlValue> | null = null;
+  let vocoderCfgPath = "vocoder.yaml";
   const firstOnnxIn = (dir: string) =>
     archive.list().find((e) => e.path.startsWith(`${dir}/`) && e.path.toLowerCase().endsWith(".onnx"))?.path ?? null;
   const useVocoderYaml = async (path: string) => {
@@ -430,11 +461,8 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
       // Any model will do in a folder of its own, but not beside the other models of the voicebank.
       (yamlDir && yamlDir !== rootDir ? firstOnnxIn(yamlDir) : null);
     if (!vocoderPath) return; // the settings belong to the missing model
-    sampleRate = asNum(vocCfg.sample_rate, sampleRate);
-    hopSize = asNum(vocCfg.hop_size, hopSize);
-    numMelBins = asNum(vocCfg.num_mel_bins, numMelBins);
-    vocoderMelBase = parseMelBase(vocCfg.mel_base);
-    vocoderPitchControllable = asBool(vocCfg.pitch_controllable);
+    vocoderCfg = vocCfg;
+    vocoderCfgPath = path;
   };
   // OpenUtau DiffSingerSinger.getVocoder: dsvocoder/ of the voicebank comes before the one that dsconfig.yaml names.
   const bundledYaml = findFirst(archive, [normalizePosix(`${rootDir}/dsvocoder/vocoder.yaml`), "dsvocoder/vocoder.yaml"]);
@@ -461,22 +489,15 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   if (vocoderBlob) {
     const head = new DataView(await vocoderBlob.slice(0, Math.min(4, vocoderBlob.size)).arrayBuffer());
     const isZip = vocoderBlob.size >= 4 && head.getUint32(0, true) === 0x04034b50;
+    vocoderCfg = null;
     if (isZip) {
       const vocZip = await ZipArchive.open(vocoderBlob);
       const vocYamlPath = findFirst(vocZip, ["vocoder.yaml", "dsconfig.yaml"]);
-      let extSr = sampleRate;
-      let extHop = hopSize;
-      let extMel = numMelBins;
-      let extMelBase: "e" | "10" = acousticMelBase;
-      let extPitchCtrl = false;
       let extModelPath: string | null = null;
       if (vocYamlPath) {
         const vocCfg = asObj(parseYaml(await vocZip.readText(vocYamlPath)));
-        extSr = asNum(vocCfg.sample_rate, extSr);
-        extHop = asNum(vocCfg.hop_size, extHop);
-        extMel = asNum(vocCfg.num_mel_bins, extMel);
-        extMelBase = parseMelBase(vocCfg.mel_base);
-        extPitchCtrl = asBool(vocCfg.pitch_controllable, extPitchCtrl);
+        vocoderCfg = vocCfg;
+        vocoderCfgPath = vocYamlPath;
         const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
         extModelPath = resolveRelative(vocZip, yamlDir, asStr(vocCfg.model) ?? "model.onnx");
       }
@@ -484,30 +505,20 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
       if (!extModelPath) {
         throw new Error("External vocoder archive does not contain an .onnx model.");
       }
-      externalVocoder = {
-        bytes: await vocZip.readBytes(extModelPath),
-        sampleRate: extSr,
-        hopSize: extHop,
-        numMelBins: extMel,
-      };
-      sampleRate = extSr;
-      hopSize = extHop;
-      numMelBins = extMel;
-      vocoderMelBase = extMelBase;
-      vocoderPitchControllable = extPitchCtrl;
+      externalVocoder = { bytes: await vocZip.readBytes(extModelPath) };
     } else {
-      externalVocoder = {
-        bytes: new Uint8Array(await vocoderBlob.arrayBuffer()),
-        sampleRate,
-        hopSize,
-        numMelBins,
-      };
+      externalVocoder = { bytes: new Uint8Array(await vocoderBlob.arrayBuffer()) };
     }
   }
 
   if (!externalVocoder && !vocoderPath) {
     throw new Error("No vocoder found: this voicebank does not bundle a vocoder. Add one to the Vocoders slot.");
   }
+
+  // A vocoder without vocoder.yaml says nothing about itself, so it counts as made for this voicebank.
+  const vocoderMel = vocoderCfg ? melSettings(vocoderCfg, vocoderCfgPath) : acousticMel;
+  checkVocoderMatches(acousticMel, vocoderMel);
+  const vocoderPitchControllable = asBool(asObj(vocoderCfg).pitch_controllable);
 
   // Phoneme and language IDs. Each model has its own table next to its dsconfig.yaml. Voicebanks in one folder share the acoustic one.
   const readVocab = async (dir: string, cfg: Record<string, YamlValue>, shared: ModuleVocab | null): Promise<ModuleVocab> => {
@@ -587,8 +598,8 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     pitchFrameHz,
     varianceFrameHz,
     maxDepth,
-    acousticMelBase,
-    vocoderMelBase,
+    acousticMelBase: acousticMel.mel_base,
+    vocoderMelBase: vocoderMel.mel_base,
     vocoderPitchControllable,
     keyShiftRange,
     acousticPath,
