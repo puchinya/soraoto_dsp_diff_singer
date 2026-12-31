@@ -124,7 +124,9 @@ export function resolveTiming(
     for (; next < notes.length && tokensByNote[next].length === 0; next++) noteEnd = Math.max(noteEnd, notes[next].end);
     const consCount = seq.notePhonemes[noteIdx].consonantCount;
     // Consonants precede the note's nominal start. The other phonemes follow it with their own durations.
-    const by = (i: number) => note.phonemes.find((p) => p.index === i)?.offset ?? 0;
+    // The other notes of a chord have no phonemes of their own, so their offsets count here too.
+    const offsets = notes.slice(noteIdx, next).flatMap((n) => (n.start === note.start ? n.phonemes : []));
+    const by = (i: number) => offsets.find((p) => p.index === i)?.offset ?? 0;
     const durs = tokenIndices.map((t) => predictedDurSec[t] * sampleRate);
     const sum = (from: number, to: number) => durs.slice(from, to).reduce((a, b) => a + b, 0);
     // The word of a note that starts together with the next one has no time of its own: fill the note instead.

@@ -243,12 +243,14 @@ function phonemizeNotes(notes: RenderNote[], forcedLang: string, vb: LoadedVoice
     let next = i + 1;
     for (; next < notes.length; next++) {
       const { lyric, start } = notes[next];
+      const before = notes[next - 1];
       const mark = lyricText(lyric);
-      // Every note of a chord has the same lyric. One voice sings it once.
-      if (start === notes[next - 1].start && mark === lyricText(notes[next - 1].lyric)) continue;
-      const prolongs = (lyric?.index ?? 0) > 0 || /^\+[~*]/.test(mark) || stripPunctuation(mark) === "ー";
+      const place = lyric?.index ?? 0;
+      // Every note of a chord has the same lyric and the same place in its melisma. One voice sings it once.
+      if (start === before.start && mark === lyricText(before.lyric) && place === (before.lyric?.index ?? 0)) continue;
+      const prolongs = place > 0 || /^\+[~*]/.test(mark) || stripPunctuation(mark) === "ー";
       if (!prolongs && !mark.startsWith("+")) break;
-      if (!prolongs && start > notes[next - 1].start) singers.push(next);
+      if (!prolongs && start > before.start) singers.push(next);
     }
 
     // A note without a lyric sings "a".

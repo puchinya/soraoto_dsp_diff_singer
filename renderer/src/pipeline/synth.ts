@@ -474,7 +474,9 @@ export async function synthesizePhrase(
   for (let i = 0; i < rawWave.length; i++) {
     if (!Number.isFinite(rawWave[i])) rawWave[i] = 0;
   }
-  const audio = resampleAudio(rawWave, config.sampleRate, request.sample_rate);
+  // Extreme phoneme offsets would make the sound longer than §31.16 allows.
+  const longest = timing.leadSamples + request.length + Math.floor(30 * request.sample_rate);
+  const audio = resampleAudio(rawWave, config.sampleRate, request.sample_rate).slice(0, longest);
   applyNoteLoudness(audio, request.notes, timing.phonemes, timing.leadSamples, request.sample_rate);
   tools.progress(1);
 
