@@ -33,9 +33,9 @@ export function createRenderer(host: RendererHost, runtime: WebGpuRuntime) {
         new Error("The GPU device was lost while the phrase was made. The next phrase starts the GPU again.", { cause });
       let rendered: Rendered;
       try {
-        rendered = await synthesizePhrase(runtime, await cached.store.load(tools), request, tools);
+        rendered = await synthesizePhrase(runtime, await cached.store.load(tools, request.state?.seed ?? 0), request, tools);
       } catch (e) {
-        throw runtime.lost ? failed(e) : e;
+        throw !tools.signal.aborted && (await runtime.lostAfterError()) ? failed(e) : e;
       }
       if (runtime.lost) throw failed();
       return rendered;

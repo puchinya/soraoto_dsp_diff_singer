@@ -93,7 +93,7 @@ export class SessionStore {
     this.#vb = vb;
   }
 
-  async #model(id: string, read: () => Promise<Uint8Array>, signal: AbortSignal): Promise<Model> {
+  async #model(id: string, read: () => Promise<Uint8Array>, seed: number, signal: AbortSignal): Promise<Model> {
     let session = this.#sessions.get(id);
     if (!session) {
       checkAborted(signal);
@@ -103,14 +103,14 @@ export class SessionStore {
       this.#sessions.set(id, session);
     }
     const model = session;
-    return { inputNames: model.inputNames, run: (feeds) => this.#results.run(id, model, feeds) };
+    return { inputNames: model.inputNames, run: (feeds) => this.#results.run(`${seed} ${id}`, model, feeds) };
   }
 
-  /** Reads the models that are not there yet. */
-  async load({ signal, progress }: RenderTools): Promise<VoicebankSessions> {
+  /** Reads the models that are not there yet. Another seed gives new results, also of models that make their own noise. */
+  async load({ signal, progress }: RenderTools, seed: number): Promise<VoicebankSessions> {
     const vb = this.#vb;
     const { config, archive, externalVocoder } = vb;
-    const inArchive = (path: string) => this.#model(path, () => archive.readBytes(path), signal);
+    const inArchive = (path: string) => this.#model(path, () => archive.readBytes(path), seed, signal);
     const optional = async (path: string | null) => (path ? inArchive(path) : null);
 
     progress(0.04);
@@ -127,7 +127,7 @@ export class SessionStore {
     progress(0.28);
     // No file of the archive has an empty path.
     const vocoder = externalVocoder
-      ? await this.#model("", async () => externalVocoder.bytes, signal)
+      ? await this.#model("", async () => externalVocoder.bytes, seed, signal)
       : await inArchive(config.vocoderPath!);
     progress(0.32);
     return { vb, linguisticDur, linguisticPitch, linguisticVariance, duration, pitch, variance, acoustic, vocoder };

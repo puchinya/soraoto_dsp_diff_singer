@@ -1283,25 +1283,29 @@ describe("models on the GPU", () => {
     constructor(readonly type: string, readonly data: Float32Array | BigInt64Array | Uint8Array, readonly dims: readonly number[]) {}
   }
   /** What each model takes and gives. A model file has its name as content. */
-  const MODELS: Record<string, { inputs: string[]; give(length: number): Record<string, number> }> = {
+  const MODELS: Record<string, { inputs: string[]; give(feeds: Record<string, Tensor>): Record<string, number> }> = {
     "dsdur/linguistic.onnx": { inputs: ["tokens"], give: () => ({ encoder_out: 0 }) },
     "dsdur/dur.onnx": { inputs: ["encoder_out"], give: () => ({ ph_dur_pred: 10 }) },
     "dspitch/linguistic.onnx": { inputs: ["tokens", "ph_dur"], give: () => ({ encoder_out: 0 }) },
     "dspitch/pitch.onnx": { inputs: ["pitch", "expr"], give: () => ({ pitch_pred: 60 }) },
     "dsvariance/linguistic.onnx": { inputs: ["tokens", "ph_dur"], give: () => ({ encoder_out: 0 }) },
     "dsvariance/variance.onnx": { inputs: ["pitch"], give: () => ({ breathiness_pred: -20 }) },
-    "acoustic.onnx": { inputs: ["f0", "breathiness"], give: () => ({ mel: 1 }) },
-    "vocoder.onnx": { inputs: ["mel"], give: () => ({ waveform: 0.5 }) },
+    "acoustic.onnx": { inputs: ["f0", "breathiness"], give: ({ breathiness }) => ({ mel: Number(breathiness.data[0]) }) },
+    "vocoder.onnx": { inputs: ["mel"], give: ({ mel }) => ({ waveform: Number(mel.data[0]) / 100 }) },
   };
   const ALL = Object.keys(MODELS);
+  MODELS["other.onnx"] = { inputs: ["mel"], give: () => ({ waveform: 0.25 }) };
 
   const setUp = () => {
     const seen = { created: [] as string[], released: [] as string[], runs: [] as string[] };
-    const gpu = { lost: false, onCreate: (_: string) => {}, onRun: (_: string) => {} };
+    const gpu = { lost: false, lostSoon: false, onCreate: (_: string) => {}, onRun: (_: string) => {} };
     const runtime = {
       ort: { Tensor },
       get lost() {
         return gpu.lost;
+      },
+      async lostAfterError() {
+        return (gpu.lost ||= gpu.lostSoon);
       },
       async createSession(bytes: Uint8Array) {
         const name = new TextDecoder().decode(bytes);
@@ -1315,13 +1319,13 @@ describe("models on the GPU", () => {
             seen.runs.push(name);
             const length = Object.values(feeds)[0].dims[1];
             return Object.fromEntries(
-              Object.entries(MODELS[name].give(length)).map(([k, v]) => [k, new Tensor("float32", new Float32Array(length).fill(v), [1, length])]),
+              Object.entries(MODELS[name].give(feeds)).map(([k, v]) => [k, new Tensor("float32", new Float32Array(length).fill(v), [1, length])]),
             );
           },
         };
       },
       async releaseSessions(sessions: { name: string }[]) {
-        gpu.lost = false;
+        gpu.lost = gpu.lostSoon = false;
         seen.released.push(...sessions.map((s) => s.name));
       },
     } as unknown as WebGpuRuntime;
@@ -1331,15 +1335,15 @@ describe("models on the GPU", () => {
       ...["dsdur", "dspitch", "dsvariance"].map((dir) => ({ path: `${dir}/dsconfig.yaml`, body: `linguistic: linguistic.onnx\n${dir.slice(2)}: ${dir.slice(2)}.onnx\n` })),
       ...ALL.map((path) => ({ path, body: path })),
     ]);
-    const renderer = createRenderer({ read: async () => new Uint8Array(), file: async () => zip }, runtime);
-    const render = (values: Partial<Record<keyof typeof PARAM, number>> = {}, { voicebank = "a.zip", velocity = 0.65, stop = new AbortController() } = {}) =>
+    const renderer = createRenderer({ read: async () => new Uint8Array(), file: async (slot) => (slot === "vocoders" ? new Blob(["other.onnx"]) : zip) }, runtime);
+    const render = (values: Partial<Record<keyof typeof PARAM, number>> = {}, { voicebank = "a.zip", vocoder = null as string | null, seed = 0, velocity = 0.65, stop = new AbortController() } = {}) =>
       renderer.render(
         {
           sample_rate: 48000,
           length: 48000,
           notes: [{ start: 0, end: 48000, pitch: 60, velocity, phonemes: [], curves: [] }],
           parameters: Object.entries(values).map(([k, v]) => ({ id: PARAM[k as keyof typeof PARAM], control_hz: 100, values: [v] })),
-          state: { voicebank },
+          state: { voicebank, vocoder, seed },
         },
         { signal: stop.signal, progress: () => {} },
       );
@@ -1355,12 +1359,24 @@ describe("models on the GPU", () => {
     expect(await render()).toEqual(first);
     expect(ran()).toEqual([]);
     await render({ BREATHINESS: 0.5 });
-    expect(ran()).toEqual(["acoustic.onnx"]); // the fake mel is the same, so the vocoder has nothing new either
+    expect(ran()).toEqual(["acoustic.onnx", "vocoder.onnx"]);
+    expect((await render({ BREATHINESS: 0.5 })).audio[0][10]).toBeCloseTo(-0.14, 5); // -20 dB and 0.5 of 12 dB, each time
+    expect(ran()).toEqual([]); // nobody changed the kept results
     await render({}, { velocity: 1 }); // loudness changes only the finished sound
     expect(ran()).toEqual([]);
     await render({ PITCH_EXPR: 0.5 });
     expect(ran()).toEqual(["dspitch/pitch.onnx"]);
-    expect(await render()).toEqual(first); // nobody changed the kept results
+    expect(await render()).toEqual(first);
+    // Models may make noise of their own, so another seed gives new results of all.
+    ran();
+    await render({}, { seed: 1 });
+    expect(ran()).toEqual(ALL);
+  });
+
+  it("uses the chosen vocoder, and the one of the voicebank without it", async () => {
+    const { render } = setUp();
+    const level = async (vocoder: string | null) => (await render({}, { vocoder })).audio[0][10];
+    expect([await level(null), await level("other.onnx"), await level(null)].map((x) => +x.toFixed(4))).toEqual([-0.2, 0.25, -0.2]);
   });
 
   it("goes on with the models that a cancelled request has read, and releases those of another voicebank", async () => {
@@ -1396,6 +1412,13 @@ describe("models on the GPU", () => {
     expect(seen.released.splice(0)).toEqual(ALL);
     expect(seen.created).toEqual([...ALL, ...ALL]);
 
+    // The news of the loss may come after the error.
+    gpu.onRun = (name) => {
+      if (name !== "acoustic.onnx") return;
+      gpu.lostSoon = true;
+      throw new Error("OrtRun() failed");
+    };
+    await expect(render({ BREATHINESS: 1 })).rejects.toThrow(/GPU device was lost/);
     // Without an error of the model.
     gpu.onRun = lose(false);
     await expect(render({ BREATHINESS: 1 })).rejects.toThrow(/GPU device was lost/);
@@ -1437,11 +1460,19 @@ describe("models on the GPU", () => {
     };
     expect([await again("a"), await again("b"), await again("a"), await again("c"), await again("a"), await again("b")]).toEqual([false, false, true, false, true, false]);
     // Everything about an input counts: values, shape, type and name. Only the part of a buffer that the tensor uses counts.
-    expect(await again("b", new Float32Array([0, 0, 9]).subarray(0, 2))).toBe(true);
-    expect([await again("b", new Float32Array([0, 1])), await again("b", undefined, [2, 1]), await again("b", new BigInt64Array(1)), await again("b", undefined, [1, 2], "y")]).toEqual([false, false, false, false]);
+    const b = (...input: [data?: Float32Array | BigInt64Array, dims?: number[], name?: string]) => again("b", ...input);
+    expect(await b(new Float32Array([0, 0, 9]).subarray(0, 2))).toBe(true);
+    for (const other of [[new Float32Array([0, 1])], [undefined, [2, 1]], [new BigInt64Array(1)], [undefined, [1, 2], "y"]] as Parameters<typeof b>[]) {
+      expect([await b(), await b(...other), await b()]).toEqual([true, false, true]);
+    }
     // A result that is larger than the limit is not kept.
     const small = new ResultCache(99);
     await small.run("a", model, {});
     expect(small.bytes).toBe(0);
+    // 64 MiB, if nothing else is said.
+    const normal = new ResultCache();
+    const large = { inputNames: [], run: async () => ({ out: new Tensor("uint8", new Uint8Array(24 << 20), [24 << 20]) }) } as unknown as Model;
+    for (const id of ["a", "b", "c"]) await normal.run(id, large, {});
+    expect(normal.bytes).toBe(48 << 20);
   });
 });
