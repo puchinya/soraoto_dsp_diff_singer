@@ -8,6 +8,8 @@ import { findPhoneme, mapPhonemeToVocab, phonemizeJapaneseSyllable } from "./ja.
 export interface NotePhonemes {
   noteIndex: number;
   phonemes: string[];
+  /** Whether each phoneme is a vowel. */
+  vowels: boolean[];
   /** Number of leading consonants belonging to this note before its nucleus vowel (or C-G-V glide). */
   consonantCount: number;
   /** Resolved ISO 639-1 language tag for this note (e.g. "ja", "en", "zh", "ko"). */
@@ -294,7 +296,7 @@ export function buildPhraseSequence(
     const lastVowelIdx = kinds.lastIndexOf("vowel");
     // A breath or rest continues too: SP and AP are vowels.
     if (lastVowelIdx >= 0) prevVowel = phs[lastVowelIdx];
-    notePhonemes.push({ noteIndex: i, phonemes: phs, consonantCount, lang });
+    notePhonemes.push({ noteIndex: i, phonemes: phs, vowels: kinds.map((k) => k === "vowel"), consonantCount, lang });
   }
 
   interface DurWord {
@@ -412,7 +414,10 @@ export function buildPhraseSequence(
   let prevCumFrames = 0;
   for (let i = 0; i < wordDurSecList.length; i++) {
     cumSec += wordDurSecList[i];
-    const nextCumFrames = Math.max(prevCumFrames + 1, Math.round(cumSec * frameHz));
+    // Math.Round(frames + 0.5) of .NET, which rounds halves to even.
+    const x = cumSec * frameHz + 0.5;
+    const rounded = x % 1 === 0.5 ? 2 * Math.round(x / 2) : Math.round(x);
+    const nextCumFrames = Math.max(prevCumFrames + 1, rounded);
     wordDurFrames[i] = BigInt(nextCumFrames - prevCumFrames);
     prevCumFrames = nextCumFrames;
   }

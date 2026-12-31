@@ -15,7 +15,7 @@ import {
   scaleOpenUtauGender,
 } from "./curves.ts";
 import { speakerEmbeddingLane } from "./speakers.ts";
-import { defaultTokenDurations, resolveTiming, type ResolvedTiming } from "./timing.ts";
+import { alignPredictedDurations, defaultTokenDurations, resolveTiming, type ResolvedTiming } from "./timing.ts";
 
 export interface VoicebankSessions {
   key: string;
@@ -145,9 +145,10 @@ export async function synthesizePhrase(
     1,
     Math.min(100, Math.round(constantParam(request.parameters, PARAM.VARIANCE_STEPS, 20))),
   );
-  const depthParam = Math.max(0, Math.min(1, constantParam(request.parameters, PARAM.DEPTH, 1.0)));
-  const effectiveDepth = Math.min(config.maxDepth, depthParam * config.maxDepth);
-  const velocityMean = constantParam(request.parameters, PARAM.VELOCITY, 1.0);
+  // OpenUtau DiffSingerRenderer.Render: the depth goes up to the one the model was trained for.
+  const depth = config.useVariableDepth
+    ? Math.min(clamp(constantParam(request.parameters, PARAM.DEPTH, 1.0), 0, 1), config.maxDepth)
+    : 1.0;
   const speakerMixMean = clamp(constantParam(request.parameters, PARAM.SPEAKER_MIX, 0.0), 0, 1);
   const langIdx = Math.round(constantParam(request.parameters, PARAM.LANGUAGE, 0));
   const forcedLang = LANGUAGE_ENUM[langIdx] ?? "auto";
@@ -177,7 +178,7 @@ export async function synthesizePhrase(
   }
   tools.progress(0.42);
 
-  let predictedDurSec = defaultTokenDurations(seq, velocityMean);
+  let predictedDurSec = defaultTokenDurations(seq);
   if (sessions.duration) {
     checkAborted(tools.signal);
     const feeds: Record<string, OrtTypes.Tensor> = {};
@@ -196,36 +197,7 @@ export async function synthesizePhrase(
     }
     const res = await sessions.duration.run(feeds);
     const durTensor = pickOutput(res, ["ph_dur_pred", "ph_dur", "durations", "dur"]);
-    const raw = durTensor.data as Float32Array;
-    if (raw.length === numTokens) {
-      // OpenUtau DiffSingerBasePhonemizer alignment: dur.onnx returns frame durations per token
-      // grouped by [SP, C0], [V0, C1], ...; normalize non-rest words to wordDurSec and scale consonants by velocity.
-      predictedDurSec = new Float32Array(numTokens);
-      const velScale = Math.max(0.25, velocityMean);
-      let tok = 0;
-      for (let w = 0; w < numWords; w++) {
-        const div = Number(seq.wordDiv[w]);
-        const wordSpanSec = seq.wordDurSec[w];
-        let rawSum = 0;
-        for (let k = 0; k < div; k++) {
-          const v = Number.isFinite(raw[tok + k]) ? Math.max(0.5, raw[tok + k]) : 4.0;
-          rawSum += v;
-        }
-        for (let k = 0; k < div; k++) {
-          const v = Number.isFinite(raw[tok + k]) ? Math.max(0.5, raw[tok + k]) : 4.0;
-          const nIdx = seq.tokenNote[tok + k];
-          const isCons = nIdx >= 0 && seq.tokenIndexInNote[tok + k] < seq.notePhonemes[nIdx].consonantCount;
-          if (seq.noteRest[w]) {
-            const sec = v / config.durFrameHz;
-            predictedDurSec[tok + k] = isCons ? sec / velScale : sec;
-          } else {
-            const sec = (v / Math.max(1e-6, rawSum)) * wordSpanSec;
-            predictedDurSec[tok + k] = isCons ? sec / velScale : sec;
-          }
-        }
-        tok += div;
-      }
-    }
+    predictedDurSec = alignPredictedDurations(seq, durTensor.data as Float32Array, config.durFrameHz);
   }
 
   // Resolve per-module timelines (fast-path reuses acoustic timing when module frame rates match).
@@ -279,14 +251,14 @@ export async function synthesizePhrase(
   };
 
   // 3. Pitch predictor (OpenUtau PEXP expr + PaddedNoteTimeline + user pitch_curve)
-  const { midi: baseMidiPitch, bendSemitones: bendPitch, hasUserBend: hasBendPitch } = buildBasePitchMidi(
+  const { midi: baseMidiPitch, bendSemitones: bendPitch } = buildBasePitchMidi(
     request.notes,
     Tp,
     pitchTiming.originSec,
     config.pitchFrameHz,
     request.sample_rate,
   );
-  let f0MidiPitch = baseMidiPitch.slice();
+  let f0MidiPitch = baseMidiPitch;
 
   if (sessions.pitch) {
     checkAborted(tools.signal);
@@ -303,7 +275,8 @@ export async function synthesizePhrase(
     if (names.has("note_midi")) feeds.note_midi = new ort.Tensor("float32", pitchTiming.noteMidi, [1, numNoteSegs]);
     if (names.has("note_rest")) feeds.note_rest = new ort.Tensor("bool", pitchTiming.noteRest, [1, numNoteSegs]);
     if (names.has("note_dur")) feeds.note_dur = new ort.Tensor("int64", pitchTiming.noteDurFrames, [1, numNoteSegs]);
-    if (names.has("pitch")) feeds.pitch = new ort.Tensor("float32", baseMidiPitch, [1, Tp]);
+    // As `retake` covers every frame, the model ignores the existing pitch. OpenUtau passes 60.
+    if (names.has("pitch")) feeds.pitch = new ort.Tensor("float32", new Float32Array(Tp).fill(60), [1, Tp]);
     if (names.has("expr")) feeds.expr = new ort.Tensor("float32", pitchExprLane, [1, Tp]);
     if (names.has("retake")) feeds.retake = new ort.Tensor("bool", new Uint8Array(Tp).fill(1), [1, Tp]);
     if (names.has("steps")) feeds.steps = new ort.Tensor("int64", BigInt64Array.from([BigInt(pitchSteps)]), []);
@@ -316,15 +289,13 @@ export async function synthesizePhrase(
     }
     const res = await sessions.pitch.run(feeds);
     const pred = pickOutput(res, ["pitch_pred", "f0_pred", "pitch"]).data as Float32Array;
-    if (pred.length === Tp) {
-      let meanAbs = 0;
-      for (let f = 0; f < Tp; f++) meanAbs += Math.abs(pred[f]);
-      const isDelta = meanAbs / Tp < 20;
-      for (let f = 0; f < Tp; f++) {
-        const p = Number.isFinite(pred[f]) ? (isDelta ? baseMidiPitch[f] + pred[f] : pred[f]) : baseMidiPitch[f];
-        f0MidiPitch[f] = p + (hasBendPitch[f] ? bendPitch[f] : 0);
-      }
+    if (pred.length !== Tp) {
+      throw new Error(
+        `The pitch model returned ${pred.length} frames instead of ${Tp}. Check that the \`pitch\` and \`linguistic\` models in dspitch/dsconfig.yaml belong together.`,
+      );
     }
+    // The prediction is the absolute pitch of the notes, without the bend of the user.
+    f0MidiPitch = pred.map((p, f) => (Number.isFinite(p) ? p + bendPitch[f] : baseMidiPitch[f]));
   }
 
   // Resample predicted pitch contour onto variance and acoustic frame grids when module hop sizes differ.
@@ -347,6 +318,13 @@ export async function synthesizePhrase(
   const toneShiftAc = sampleParamFrames(request.parameters, PARAM.TONE_SHIFT, 0.0, T, timing.originSec, config.frameHz);
   const speakerMixAc = sampleParamFrames(request.parameters, PARAM.SPEAKER_MIX, 0.0, T, timing.originSec, config.frameHz);
 
+  // The acoustic model takes the curves that it was trained with. Zeros are not silence for them, but 0 dB.
+  const needed = (["energy", "breathiness", "voicing", "tension"] as const).filter((n) => sessions.acoustic.inputNames.includes(n));
+  if (needed.length > 0 && !sessions.variance) {
+    throw new Error(
+      `The acoustic model needs ${needed.join(", ")}, but the voicebank has no variance model. Check that dsvariance/ and the \`variance\` of its dsconfig.yaml are in the voicebank.`,
+    );
+  }
   let energy: Float32Array = new Float32Array(T);
   let breathiness: Float32Array = new Float32Array(T);
   let voicing: Float32Array = new Float32Array(T);
@@ -385,6 +363,12 @@ export async function synthesizePhrase(
       feeds.spk_embed = new ort.Tensor("float32", spk, [1, Tv, spk.length / Tv]);
     }
     const res = await sessions.variance.run(feeds);
+    const missing = needed.filter((n) => !res[`${n}_pred`]);
+    if (missing.length > 0) {
+      throw new Error(
+        `The acoustic model needs ${missing.join(", ")}, but the variance model does not predict it. Check that dsconfig.yaml and dsvariance/dsconfig.yaml belong to the same voicebank.`,
+      );
+    }
     const toAc = (t: OrtTypes.Tensor | undefined, fallback: Float32Array) =>
       t
         ? resamplePaddedCurve(
@@ -442,12 +426,12 @@ export async function synthesizePhrase(
   if (aNames.has("tension")) acousticFeeds.tension = new ort.Tensor("float32", tension, [1, T]);
   if (config.useContinuousAcceleration || aNames.has("steps")) {
     if (aNames.has("steps")) acousticFeeds.steps = new ort.Tensor("int64", BigInt64Array.from([BigInt(steps)]), []);
-    if (aNames.has("depth")) acousticFeeds.depth = new ort.Tensor("float32", Float32Array.from([effectiveDepth]), []);
+    if (aNames.has("depth")) acousticFeeds.depth = new ort.Tensor("float32", Float32Array.from([depth]), []);
   } else {
     if (aNames.has("depth")) {
-      const rawIntDepth = Math.max(1, Math.round(effectiveDepth * 1000));
-      const speedup = Math.max(1, Math.floor(rawIntDepth / steps));
-      const alignedDepth = Math.max(speedup, Math.floor(rawIntDepth / speedup) * speedup);
+      const intDepth = Math.round(depth * 1000);
+      const speedup = Math.max(1, Math.floor(intDepth / steps));
+      const alignedDepth = Math.floor(intDepth / speedup) * speedup;
       acousticFeeds.depth = new ort.Tensor("int64", BigInt64Array.from([BigInt(alignedDepth)]), []);
       if (aNames.has("speedup")) acousticFeeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(speedup)]), []);
     } else if (aNames.has("speedup")) {

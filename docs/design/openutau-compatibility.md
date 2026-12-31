@@ -6,7 +6,11 @@
 
 | 領域 | 内容 | 対応箇所 |
 |---|---|---|
-| `dsdur` 語グループ化・伸縮 | `[SP, C0], [V0, C1], ..., [V_{n-1}]` 形式（末尾 `SP` なし）、累積丸め `word_dur`、`ph_midi`、語ごとの比例伸縮 `stretch()`、先行子音の `velocity` 伸縮 | `renderer/src/phonemizer/index.ts`, `renderer/src/pipeline/synth.ts` |
+| `dsdur` 語グループ化・伸縮 | `[SP, C0], [V0, C1], ..., [V_{n-1}]` 形式（末尾 `SP` なし）、累積丸め `word_dur`、`ph_midi`、語ごとの比例伸縮 `stretch()`。先頭と休符の後の先行子音は予測した長さのまま（`ProcessPart` 準拠） | `renderer/src/phonemizer/index.ts`, `renderer/src/pipeline/timing.ts` |
+| `velocity` | 音響モデルの `velocity` 入力だけに使い、音素の長さは変えない（`VELC` 準拠） | `renderer/src/pipeline/synth.ts` |
+| `depth` | 指定値と `max_depth` の小さい方。可変の深さに対応しない音源では `1.0`（`DiffSingerRenderer.Render` 準拠） | `renderer/src/pipeline/synth.ts` |
+| 音高予測モデルの出力 | 常に絶対音高。`retake` は全フレーム `true`、`pitch` は `60`（`DiffSingerPitch.Process` 準拠） | `renderer/src/pipeline/synth.ts` |
+| 設定の不一致と予測値の欠落 | ボコーダとのメル設定の不一致、音響モデルに必要なバリアンスの欠落はエラー（`InvokeDiffsinger` 準拠） | `renderer/src/voicebank.ts`, `renderer/src/pipeline/synth.ts` |
 | 拗音（C-G-V）のノート開始位置 | 子音＋グライド＋母音のときグライドをノート内（母音側）に配置（`ProcessWord` 準拠）。辞書の `type` が `semivowel` または `liquid` の音素をグライドとする（`G2pDictionary.AddSymbol` 準拠） | `renderer/src/phonemizer/index.ts` |
 | `pitch.onnx` ノートタイムライン | ノート境界（母音頭）基準の `note_dur` / `note_midi` / `note_rest`、休符群の最近傍ノート音高補間（`PaddedNoteTimeline` 準拠） | `renderer/src/pipeline/timing.ts` |
 | 前後 `SP` パディングと累積丸め | `headFrames = 8`、`tailFrames = 8`、および全トークン累積丸めによるドリフト防止と潰れたノート間 `SP` の除去 | `renderer/src/pipeline/timing.ts` |
@@ -36,6 +40,9 @@
 | **辞書外（OOV）の高度な多言語 G2P** | 言語別の専用 G2P プラグイン（英語 CMU/ONNX G2P、中国語ピンイン変換、韓国語音韻規則、フランス語・ドイツ語等）を個別に持つ | §1 の規則で選んだ 1 つの辞書だけを検索し、辞書外は日本語かな/ローマ字規則・簡易英語規則・文字単位辞書フォールバックで処理し、それでも決まらなければ `a`（音源になければ無音）で歌う。OpenUtau は専用の G2P でも決まらないときだけ、無音にして知らせる | プラグインパッケージに巨大・別ライセンスの外部 G2P モデルを同梱しない設計方針による（選んだ辞書に載っている語は、どの言語もそのまま引ける） |
 | **外部ボコーダの選択** | 音源に同梱のもの、または `dsconfig.yaml` が名前で指すインストール済みのものを使う | `vocoders` 枠から選んだボコーダを、同梱のものより優先する | 音源の外のファイルはファイルの枠からしか読めないため、利用者が選ぶ仕様とした（製品仕様 §5） |
 | **不足のある音源の読み込み** | 辞書や、モデルごとの音素表がなければエラー。話者埋め込みは、使わないものの欠落もエラー | 辞書がなければ `dictionary*.txt` や内蔵のかな表、音素表がなければ音響モデルの表を使う。話者埋め込みの欠落は、使う話者のときだけエラー | 1 つのフォルダに全モデルを置く音源なども読めるようにするため。そのほか、`symbols` のない辞書と、`symbols` と項目の両方で言語の接頭辞を省いた辞書も読む。いずれも OpenUtau では読めない、または音素が失われる音源だけに影響する |
+| **`vocoder.yaml` のないボコーダ** | 読み込めない | 音源の設定と一致するものとして使う | `vocoders` 枠で `.onnx` 単体を選べる仕様のため（製品仕様 §5.1）。設定が分からないので、不一致は確認できない |
+| **継続長モデルのない音源** | DiffSinger の音素化を使えない | 子音とグライドを短い一定の長さとし、残りを母音に配分する | 継続長モデルを任意とする仕様のため（製品仕様 §6.1） |
+| **フレーズ内の休符** | 休符ごとに区切り、`dsdur` を別々に実行する | 1 回の実行にまとめ、休符を `SP` の語として渡す。休符の後の先行子音は、区切った場合と同じく予測した長さのまま | フレーズの単位は soraoto エンジンが決めるため（§31.16） |
 | **フランス語とドイツ語の辞書名** | 音素化の方式ごとに 1 つの名前。フランス語は `dsdict-fr-millefeuille.yaml`、ドイツ語は方式に応じて `dsdict-de.yaml` か `dsdict-de-marzipan.yaml` | `dsdict-<lang>.yaml` を優先し、なければこれらの名前を使う | 音素化の方式ではなく言語で選ぶため |
 | **サブバンクのない音源の既定の話者** | `prefix.map` があれば、それからサブバンクを作る | `speakers` の先頭を使う | `prefix.map` は音高別に録音した UTAU 音源のためのもので、DiffSinger 音源の話者は `character.yaml` で指定するため |
 | **日本語の辞書の引き方** | かなをローマ字に直してから辞書を引く（`DiffSingerJapanesePhonemizer`） | 歌詞の表記とひらがなで辞書を引き、なければ内蔵のかな表を使う | 辞書にない歌詞の扱いと合わせて見直す（Issue 7）。ローマ字の項目しかない辞書では、内蔵のかな表の音素になる |

@@ -49,14 +49,13 @@ export function buildBasePitchMidi(
   originSec: number,
   frameHz: number,
   sampleRate: number,
-): { midi: Float32Array; bendSemitones: Float32Array; hasUserBend: Uint8Array } {
+): { midi: Float32Array; bendSemitones: Float32Array } {
   const midi = new Float32Array(totalFrames);
   const bendSemitones = new Float32Array(totalFrames);
-  const hasUserBend = new Uint8Array(totalFrames);
 
   if (notes.length === 0) {
     midi.fill(60);
-    return { midi, bendSemitones, hasUserBend };
+    return { midi, bendSemitones };
   }
 
   for (let f = 0; f < totalFrames; f++) {
@@ -86,7 +85,6 @@ export function buildBasePitchMidi(
     let bend = 0;
     const pitchCurve = active.curves.find((c) => c.expression === EXPRESSION_PITCH);
     if (pitchCurve && pitchCurve.points.length > 0) {
-      hasUserBend[f] = 1;
       const pts = pitchCurve.points;
       if (sample <= pts[0][0]) {
         bend = pts[0][1];
@@ -107,7 +105,7 @@ export function buildBasePitchMidi(
     bendSemitones[f] = bend;
   }
 
-  return { midi, bendSemitones, hasUserBend };
+  return { midi, bendSemitones };
 }
 
 export function midiToHz(midi: Float32Array): Float32Array {

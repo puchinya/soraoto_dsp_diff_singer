@@ -37,36 +37,43 @@ const MAX_LEAD_SEC = 9.5;
 const HEAD_FRAMES = 8;
 const TAIL_FRAMES = 8;
 
-/** Computes default (un-offset) token durations when `dur.onnx` is unavailable. */
-export function defaultTokenDurations(seq: PhraseSequence, velocityScale = 1.0): Float32Array {
+/** Token durations for a voicebank without a duration model: consonants and glides are short, vowels share the rest. */
+export function defaultTokenDurations(seq: PhraseSequence): Float32Array {
   const out = new Float32Array(seq.tokens.length);
-  const consSec = DEFAULT_CONSONANT_SEC / Math.max(0.25, velocityScale);
   let tok = 0;
   for (let w = 0; w < seq.wordDiv.length; w++) {
     const div = Number(seq.wordDiv[w]);
     const dur = seq.wordDurSec[w];
-    let consSum = 0;
-    const isCons = new Uint8Array(div);
-    for (let k = 0; k < div; k++) {
-      const nIdx = seq.tokenNote[tok + k];
-      const idxInNote = seq.tokenIndexInNote[tok + k];
-      if (nIdx >= 0 && idxInNote < seq.notePhonemes[nIdx].consonantCount) {
-        isCons[k] = 1;
-        consSum++;
-      }
-    }
-    const eachCons =
-      consSum > 0
-        ? seq.noteRest[w]
-          ? consSec
-          : Math.min(consSec, (dur * 0.6) / consSum)
-        : 0;
-    const nonConsCount = Math.max(1, div - consSum);
-    const nonConsDur = Math.max(0.01, dur - eachCons * consSum) / nonConsCount;
-    for (let k = 0; k < div; k++) {
-      out[tok + k] = isCons[k] ? eachCons : nonConsDur;
-    }
+    const short = Array.from({ length: div }, (_, k) => {
+      const note = seq.tokenNote[tok + k];
+      return note >= 0 && !seq.notePhonemes[note].vowels[seq.tokenIndexInNote[tok + k]];
+    });
+    const count = short.filter(Boolean).length;
+    const each = seq.noteRest[w] ? DEFAULT_CONSONANT_SEC : Math.min(DEFAULT_CONSONANT_SEC, (dur * 0.6) / Math.max(1, count));
+    const rest = Math.max(0.01, dur - each * count) / Math.max(1, div - count);
+    for (let k = 0; k < div; k++) out[tok + k] = short[k] ? each : rest;
     tok += div;
+  }
+  return out;
+}
+
+/** Durations in seconds from the frames that dur.onnx predicts (OpenUtau DiffSingerBasePhonemizer.ProcessPart).
+ *  The consonants after a rest keep their predicted length. Every other word, which runs from the onset of a note to that
+ *  of the next one, is stretched as a whole to fill its time. */
+export function alignPredictedDurations(seq: PhraseSequence, frames: ArrayLike<number>, frameHz: number): Float32Array {
+  if (frames.length !== seq.tokens.length) {
+    throw new Error(
+      `The duration model returned ${frames.length} durations for ${seq.tokens.length} phonemes. Check that the \`dur\` and \`linguistic\` models in dsdur/dsconfig.yaml belong together.`,
+    );
+  }
+  const out = Float32Array.from(frames, (f) => (f > 0 && Number.isFinite(f) ? f / frameHz : 0));
+  let tok = 0;
+  for (let w = 0; w < seq.wordDiv.length; w++) {
+    const word = out.subarray(tok, tok + Number(seq.wordDiv[w]));
+    tok += word.length;
+    if (seq.noteRest[w]) continue;
+    const sum = word.reduce((a, b) => a + b, 0);
+    for (let k = 0; k < word.length; k++) word[k] = (sum > 0 ? word[k] / sum : 1 / word.length) * seq.wordDurSec[w];
   }
   return out;
 }
@@ -112,27 +119,19 @@ export function resolveTiming(
     const div = tokenIndices.length;
     if (div === 0) continue;
     const consCount = seq.notePhonemes[noteIdx].consonantCount;
-    let leadConsSamples = 0;
-    const durs: number[] = [];
-    for (let k = 0; k < div; k++) {
-      const s = Math.max(1, Math.round(predictedDurSec[tokenIndices[k]] * sampleRate));
-      durs.push(s);
-      if (k < consCount) leadConsSamples += s;
-    }
-    // Consonants precede the note's nominal start; vowels fill from note.start to note.end.
+    // Consonants precede the note's nominal start. The other phonemes follow it with their own durations.
     const by = (i: number) => note.phonemes.find((p) => p.index === i)?.offset ?? 0;
-    let cur = note.start - leadConsSamples;
-    const vowelCount = Math.max(1, div - consCount);
-    const vowelSpan = Math.max(vowelCount, note.end - note.start);
+    const durs = tokenIndices.map((t) => predictedDurSec[t] * sampleRate);
+    const sum = (from: number, to: number) => durs.slice(from, to).reduce((a, b) => a + b, 0);
+    // The word of a note that starts together with the next one has no time of its own: fill the note instead.
+    const together = notes[noteIdx + 1]?.start === note.start;
+    const scale = together ? (note.end - note.start) / Math.max(1e-6, sum(consCount, div)) : 1;
+    let pos = note.start - sum(0, consCount);
     for (let k = 0; k < div; k++) {
-      const isCons = k < consCount;
-      const baseStart = isCons ? cur : note.start + Math.round(((k - consCount) * vowelSpan) / vowelCount);
-      const baseEnd = isCons
-        ? cur + durs[k]
-        : k === div - 1
-          ? Math.max(baseStart + 1, note.end)
-          : note.start + Math.round(((k - consCount + 1) * vowelSpan) / vowelCount);
-      cur = baseEnd;
+      if (k === consCount) pos = note.start;
+      const baseStart = Math.round(pos);
+      pos += durs[k] * (k < consCount ? 1 : scale);
+      const baseEnd = k === div - 1 ? Math.max(baseStart + 1, note.end) : Math.round(pos);
       placed.push({
         tokenIdx: tokenIndices[k],
         note: noteIdx,
