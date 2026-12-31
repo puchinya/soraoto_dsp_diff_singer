@@ -36,4 +36,4 @@ Follow the same terminology and Japanese wording rules as `soraoto_dsl`:
 - **WebGPU required:** The renderer assumes WebGPU (`navigator.gpu`). Do not add silent CPU inference fallback when WebGPU is unavailable; return an explicit, actionable error instead.
 - **Keep `plugin.wasm` lightweight:** Never load full voicebank archives or `.onnx` weights into WASM memory. Inspect ZIP metadata via `asset_read` streaming only.
 - **Verification:** Run focused verification covering Rust tests, ABI check, renderer unit tests, and WebGPU browser tests as applicable. Report each check as PASS, FAIL, NOT RUN, or BLOCKED with the command and result.
-- After any branch switch, clear stale Cargo build artifacts before building or testing.
+- After any branch switch, run `rtk cargo clean` before building or testing, so that stale build artifacts are never reused.
