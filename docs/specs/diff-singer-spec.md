@@ -138,7 +138,7 @@
 音源の読み方は OpenUtau に合わせる。
 
 - **音素と言語の ID:** 音響・`dsdur`・`dspitch`・`dsvariance` は、それぞれの `dsconfig.yaml` が指す音素表と `languages.json` を使う。自分の表がないモデルは音響モデルの表を使う。別のモデルの言語エンコーダを使うモデルは、そのモデルの表を使う。`phonemes.txt` の ID は行番号とし、空行も数える。言語の接頭辞（`ja/` など）がない音素の言語 ID は `0` とする。
-- **辞書:** 言語ごとに 1 つだけ使う。`dsdur/dsdict-<lang>.yaml` があればそれを、なければ `dsdur/dsdict.yaml` を使い、複数の辞書を混ぜない。広東語（`yue`）の辞書は `dsdict-zh-yue.yaml` とする。`symbols` で宣言していない音素と、`dsdur` の音素表にない音素は、項目から除く。`dsdur` に辞書がない音源では、ほかの場所の辞書と `dictionary*.txt` も同じ順で探す。
+- **辞書:** 言語ごとに 1 つだけ使う。`dsdur/dsdict-<lang>.yaml` があればそれを、なければ `dsdur/dsdict.yaml` を使い、複数の辞書を混ぜない。広東語（`yue`）の辞書は `dsdict-zh-yue.yaml` とする。フランス語は `dsdict-fr-millefeuille.yaml`、ドイツ語は `dsdict-de-marzipan.yaml` も、`dsdict-fr.yaml` と `dsdict-de.yaml` がなければ使う。そのほかの名前（`dsdict-en-tgm.yaml` など）の辞書は使わない。`symbols` で宣言していない音素と、`dsdur` の音素表にない音素は、項目から除く。`dsdur` に辞書がない音源では、ほかの場所の辞書と `dictionary*.txt` も同じ順で探す。
 - **音素の種別:** 辞書の `symbols` の `type` が `vowel` なら母音、`semivowel` と `liquid` ならグライド、それ以外は子音とする。`symbols` で宣言していない音素には、内蔵の日本語の種別を使う。
 - **`mel_base`:** `dsconfig.yaml` と `vocoder.yaml` のどちらも、省略時は `10` とする。
 - **同梱ボコーダ:** `dsvocoder/vocoder.yaml` を優先し、なければ `dsconfig.yaml` の `vocoder` を使う。`state.vocoder` を指定した場合は、それをどちらよりも優先する。

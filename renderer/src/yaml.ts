@@ -8,6 +8,11 @@ interface Line {
   text: string;
 }
 
+/** A quote mark opens a quoted text only where a value starts, so the one in don't is a letter. */
+function opensQuote(text: string, i: number): boolean {
+  return (text[i] === '"' || text[i] === "'") && (i === 0 || /[\s[{,:]/.test(text[i - 1]));
+}
+
 function stripComment(line: string): string {
   let quote: string | null = null;
   for (let i = 0; i < line.length; i++) {
@@ -18,7 +23,7 @@ function stripComment(line: string): string {
       } else if (ch === quote) {
         quote = null;
       }
-    } else if (ch === '"' || ch === "'") {
+    } else if (opensQuote(line, i)) {
       quote = ch;
     } else if (ch === "#" && (i === 0 || line[i - 1] === " " || line[i - 1] === "\t")) {
       return line.slice(0, i).trimEnd();
@@ -38,7 +43,7 @@ function splitInline(inner: string): string[] {
       cur += ch;
       if (ch === "\\" && quote === '"' && i + 1 < inner.length) cur += inner[++i];
       else if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
+    } else if (opensQuote(inner, i)) {
       quote = ch;
       cur += ch;
     } else if (ch === "[" || ch === "{") {
@@ -106,7 +111,7 @@ function findKeyColon(text: string): number {
     if (quote) {
       if (ch === "\\" && quote === '"') i++;
       else if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
+    } else if (opensQuote(text, i)) {
       quote = ch;
     } else if (ch === ":" && (i + 1 === text.length || text[i + 1] === " " || text[i + 1] === "\t")) {
       return i;

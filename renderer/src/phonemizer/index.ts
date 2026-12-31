@@ -231,16 +231,16 @@ function phonemizeForLanguage(
   // Generic fallback: try character/grapheme lookup in the dictionary, then Japanese fallback
   if (stripped.length > 1) {
     const pieces: string[] = [];
+    let known = false;
     for (const ch of stripped) {
       const hit = entries.get(ch) ?? entries.get(ch.toLowerCase());
-      if (hit) {
-        for (const p of hit) {
-          const m = mapPhonemeForLang(p, lang, vocab) ?? mapPhonemeToVocab(p, vocab);
-          if (m) pieces.push(m);
-        }
+      for (const p of hit ?? []) {
+        known = true;
+        const m = findPhoneme(p, vocab, lang);
+        if (m) pieces.push(m);
       }
     }
-    if (pieces.length > 0) return pieces;
+    if (known) return pieces.length > 0 ? pieces : ["SP"];
   }
   return phonemizeJapaneseSyllable(nfc, prevVowel, entries, vocab);
 }

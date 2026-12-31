@@ -149,9 +149,9 @@ export function phonemizeJapaneseSyllable(
 
   // 1. Direct dictionary lookup (both original NFC and hiragana-normalized)
   const dictHit = dictionary.get(rawText.normalize("NFC")) ?? dictionary.get(cleaned) ?? dictionary.get(cleaned.toLowerCase());
-  if (dictHit && dictHit.length > 0) {
+  if (dictHit) {
     const mapped = dictHit.map((p) => findPhoneme(p, vocab)).filter((p): p is string => p !== null);
-    if (mapped.length > 0) return mapped;
+    return mapped.length > 0 ? mapped : ["SP"];
   }
 
   // 2. Direct kana table lookup
@@ -173,6 +173,7 @@ export function phonemizeJapaneseSyllable(
   const out: string[] = [];
   let i = 0;
   let lastVowel = prevVowel;
+  let known = false;
   while (i < cleaned.length) {
     if (cleaned[i] === "ー") {
       out.push(lastVowel);
@@ -181,21 +182,21 @@ export function phonemizeJapaneseSyllable(
     }
     const two = cleaned.slice(i, i + 2);
     const one = cleaned[i];
-    const hit = dictionary.get(two) ?? KANA_TABLE[two] ?? dictionary.get(one) ?? KANA_TABLE[one];
-    if (hit) {
-      for (const p of hit) {
-        const m = mapPhonemeToVocab(p, vocab);
-        if (m) {
-          out.push(m);
-          if (["a", "i", "u", "e", "o", "N"].includes(p)) lastVowel = m;
-        }
-      }
-      i += dictionary.has(two) || KANA_TABLE[two] ? 2 : 1;
-    } else {
-      i++;
+    const length = dictionary.has(two) || KANA_TABLE[two] ? two.length : 1;
+    const piece = length === 1 ? one : two;
+    const entry = dictionary.get(piece);
+    for (const p of entry ?? KANA_TABLE[piece] ?? []) {
+      known = true;
+      // Similar phonemes stand in only for those of the built-in table.
+      const m = entry ? findPhoneme(p, vocab) : mapPhonemeToVocab(p, vocab);
+      if (!m) continue;
+      out.push(m);
+      if (/(?:^|\/)[aiueoN]$/.test(p)) lastVowel = m;
     }
+    i += length;
   }
 
   if (out.length > 0) return out;
+  if (known) return ["SP"];
   return [mapPhonemeToVocab("a", vocab) ?? "SP"];
 }

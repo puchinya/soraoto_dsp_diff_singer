@@ -231,11 +231,17 @@ async function parseSingleDictionary(
   return { entries: target, symbols: kinds };
 }
 
-/** Language tag in the name of a dictionary, or "default" without one. OpenUtau names the Cantonese one dsdict-zh-yue.yaml. */
+const DICTIONARY_FILE = /(?:^|\/)(?:dsdict(?:-([^/]+))?\.ya?ml|dictionary(?:-([^/]+))?\.txt)$/i;
+
+/** Dictionaries that OpenUtau names by more than the language. */
+const DICTIONARY_LANGUAGES: Record<string, string> = { "zh-yue": "yue", "fr-millefeuille": "fr", "de-marzipan": "de" };
+
+/** What the name of a dictionary says after "-", as a language tag, or "default" for dsdict.yaml and dictionary.txt.
+ *  Other names, such as dsdict-en-tgm.yaml, stay whole and match no language. */
 function langTagFromDictPath(path: string): string {
-  const base = path.split("/").at(-1)!.toLowerCase();
-  const m = /^(?:dsdict|dictionary)-(zh-yue|[a-z]{2,3})(?:[-.]|$)/.exec(base);
-  return m ? m[1].replace("zh-yue", "yue") : "default";
+  const m = DICTIONARY_FILE.exec(path.toLowerCase());
+  const tag = m?.[1] ?? m?.[2] ?? "default";
+  return DICTIONARY_LANGUAGES[tag] ?? tag;
 }
 
 /** The one dictionary for `lang`, as OpenUtau DiffSingerBasePhonemizer.LoadG2p chooses it: dsdict-<lang>.yaml, or else
@@ -415,13 +421,14 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   let vocoderPath: string | null = null;
   const useVocoderYaml = async (path: string) => {
     const vocCfg = asObj(parseYaml(await archive.readText(path)));
+    const yamlDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    vocoderPath = resolveRelative(archive, yamlDir, asStr(vocCfg.model) ?? "model.onnx");
+    if (!vocoderPath) return; // the settings belong to the missing model
     sampleRate = asNum(vocCfg.sample_rate, sampleRate);
     hopSize = asNum(vocCfg.hop_size, hopSize);
     numMelBins = asNum(vocCfg.num_mel_bins, numMelBins);
     vocoderMelBase = parseMelBase(vocCfg.mel_base);
     vocoderPitchControllable = asBool(vocCfg.pitch_controllable);
-    const yamlDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    vocoderPath = resolveRelative(archive, yamlDir, asStr(vocCfg.model) ?? "model.onnx");
   };
   // OpenUtau DiffSingerSinger.getVocoder: dsvocoder/ of the voicebank comes before the one that dsconfig.yaml names.
   const bundledYaml = findFirst(archive, [normalizePosix(`${rootDir}/dsvocoder/vocoder.yaml`), "dsvocoder/vocoder.yaml"]);
@@ -532,7 +539,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   const dictPaths = archive
     .list()
     .map((e) => e.path)
-    .filter((p) => /(?:^|\/)(?:dsdict[^/]*\.ya?ml|dictionary[^/]*\.txt)$/i.test(p));
+    .filter((p) => DICTIONARY_FILE.test(p));
   const dictPathByLang = new Map<string, string>();
   for (const lang of new Set(dictPaths.map(langTagFromDictPath))) {
     const path = chooseDictionary(dictPaths, lang);

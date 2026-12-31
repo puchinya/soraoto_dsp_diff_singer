@@ -59,6 +59,7 @@ entries:
     phonemes: [s, a]
 `) as Record<string, unknown>;
     expect(cfg.sample_rate).toBe(44100);
+    expect(parseYaml("- {grapheme: don't, phonemes: [d, 'n']} # it's a word\n- don't: x")).toEqual([{ grapheme: "don't", phonemes: ["d", "n"] }, { "don't": "x" }]);
     expect(cfg.use_breathiness_embed).toBe(true);
     expect(cfg.speakers).toEqual(["normal", "whisper"]);
     expect(cfg.entries).toEqual([{ grapheme: "さ", phonemes: ["s", "a"] }]);
@@ -609,6 +610,13 @@ describe("voicebank handling that matches OpenUtau", () => {
     expect((await load(files)).config.vocoderPath).toBe("other/o.onnx");
     const both = await load({ ...files, "dsvocoder/vocoder.yaml": "model: v.onnx\n", "dsvocoder/v.onnx": model });
     expect(both.config.vocoderPath).toBe("dsvocoder/v.onnx");
+    // Settings of a vocoder whose model is missing do not apply to the next one.
+    const broken = await load({
+      "dsconfig.yaml": "acoustic: acoustic.onnx\nmel_base: e\nvocoder: other.onnx\n",
+      "other.onnx": model,
+      "dsvocoder/vocoder.yaml": "model: gone.onnx\nhop_size: 256\n",
+    });
+    expect([broken.config.vocoderPath, broken.config.hopSize, broken.config.vocoderMelBase]).toEqual(["other.onnx", 512, "e"]);
     // A vocoder that the user chose comes before both (specification §5).
     const external = makeZip([{ path: "vocoder.yaml", body: "model: x.onnx\nhop_size: 256\n" }, { path: "x.onnx", body: new Uint8Array([7]) }]);
     const chosen = await load({ "dsvocoder/vocoder.yaml": "model: v.onnx\n", "dsvocoder/v.onnx": model }, external);
@@ -627,6 +635,43 @@ describe("voicebank handling that matches OpenUtau", () => {
     const yue = await load({ "dsdur/dsdict.yaml": entry("common", "a"), "dsdur/dsdict-zh-yue.yaml": entry("jyut", "a") });
     expect([...(await yue.ensureLanguageLoaded("zh")).entries.keys()]).toEqual(["common"]);
     expect([...(await yue.ensureLanguageLoaded("yue")).entries.keys()]).toEqual(["jyut"]);
+
+    // Names as real voicebanks have them. OpenUtau reads French and German from these two; it knows no "brapa" or "en-tgm".
+    const named = await load({
+      "dsdur/dsdict-brapa.yaml": entry("brapa", "a"),
+      "dsdur/dsdict-en-tgm.yaml": entry("tgm", "a"),
+      "dsdur/dsdict-fr-millefeuille.yaml": entry("french", "a"),
+      "dsdur/dsdict-de-marzipan.yaml": entry("marzipan", "a"),
+      "dsdur/dsdict-de.yaml": entry("german", "a"),
+    });
+    const words = async (lang: string) => [...(await named.ensureLanguageLoaded(lang)).entries.keys()];
+    expect(await Promise.all(["fr", "de", "en", "it"].map(words))).toEqual([["french"], ["german"], [], []]);
+  });
+
+  it("does not look into the untagged dictionary, or one outside dsdur, for a language that has its own", async () => {
+    const entry = (word: string, ph: string) => `entries:\n  - { grapheme: ${word}, phonemes: [${ph}] }\n`;
+    const vb = await load({
+      "phonemes.txt": "SP\nAP\na\nk\nr\nq\n",
+      "dsdict-en.yaml": entry("word", "k"),
+      "dsdur/dsdict.yaml": entry("common", "q"),
+      "dsdur/dsdict-en.yaml": entry("word", "r"),
+    });
+    const notes = ["word", "common"].map((w, i) => note(w, i * 24000, (i + 1) * 24000, { language: "en-US" }));
+    await preparePhraseLanguages(notes, "auto", vb);
+    const [word, common] = buildPhraseSequence(notes, 48000, 86, vb).notePhonemes;
+    expect(word.phonemes).toEqual(["r"]);
+    expect(common.phonemes).not.toContain("q");
+  });
+
+  it("uses the IDs of the model whose encoder runs", async () => {
+    const vb = await load({
+      "dsdur/dsconfig.yaml": "phonemes: phonemes.json\nlinguistic: linguistic.onnx\n",
+      "dsdur/linguistic.onnx": model,
+      "dsdur/phonemes.json": '{"SP": 0, "a": 10}',
+      "dspitch/dsconfig.yaml": "phonemes: phonemes.json\n", // no encoder of its own
+      "dspitch/phonemes.json": '{"SP": 0, "a": 11}',
+    });
+    expect(Array.from(encodeTokens(["a"], vb, "pitch").tokenIds)).toEqual([10n]);
   });
 
   it("leaves out dictionary phonemes that are unknown, and looks a lyric up before it reads it as a phoneme", async () => {
@@ -648,6 +693,9 @@ describe("voicebank handling that matches OpenUtau", () => {
     const seq = buildPhraseSequence([note("ka", 0, 24000), note("a", 24000, 48000), note("keu", 48000, 72000), note("ん", 72000, 96000)], 48000, 86, vb);
     expect(seq.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["k", "a"], ["k", "9"], ["SP"]]);
     expect(seq.notePhonemes[2].consonantCount).toBe(1);
+    // The same word in katakana, or with a prolonged vowel, gets no similar phoneme either.
+    const variants = buildPhraseSequence([note("ン", 0, 24000), note("んー", 24000, 48000)], 48000, 86, vb);
+    expect(variants.notePhonemes.map((n) => n.phonemes)).toEqual([["SP"], ["a"]]);
   });
 
   it("keeps a phrase going when the voicebank lacks the phonemes of a lyric", async () => {
