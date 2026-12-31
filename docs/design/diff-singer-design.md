@@ -47,7 +47,8 @@ soraoto_dsp_diff_singer/
 ├── scripts/
 │   └── build.ts                plugin.wasm + renderer/main.js + ort.wasm → dist/diff-singer.soraotoplug
 └── tests/
-    └── e2e/                    Playwright WebGPU ブラウザ試験
+    ├── e2e/                    Playwright WebGPU ブラウザ試験
+    └── openutau/               OpenUtau との比較（手順と結果は openutau-compatibility.md）
 ```
 
 ---

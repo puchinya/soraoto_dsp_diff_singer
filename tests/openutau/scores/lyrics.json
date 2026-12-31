@@ -1,0 +1,18 @@
+{
+  "bpm": 160,
+  "phonemizer": "OpenUtau.Core.DiffSinger.DiffSingerJapanesePhonemizer",
+  "notes": [
+    {"position": 480, "duration": 240, "tone": 60, "lyric": "きょ"},
+    {"position": 720, "duration": 240, "tone": 62, "lyric": "う"},
+    {"position": 960, "duration": 480, "tone": 64, "lyric": "は"},
+    {"position": 1440, "duration": 480, "tone": 67, "lyric": "+"},
+    {"position": 1920, "duration": 240, "tone": 65, "lyric": "い"},
+    {"position": 2160, "duration": 240, "tone": 64, "lyric": "っしょ"},
+    {"position": 2400, "duration": 480, "tone": 72, "lyric": "に"},
+    {"position": 2880, "duration": 240, "tone": 74, "lyric": "+"},
+    {"position": 3120, "duration": 240, "tone": 72, "lyric": "+"},
+    {"position": 3360, "duration": 120, "tone": 60, "lyric": "と"},
+    {"position": 3480, "duration": 360, "tone": 60, "lyric": "ん"},
+    {"position": 3840, "duration": 960, "tone": 55, "lyric": "で"}
+  ]
+}
