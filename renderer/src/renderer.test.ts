@@ -993,6 +993,15 @@ describe("voicebank handling that matches OpenUtau", () => {
     const seq = buildPhraseSequence(phrases[2], 48000, vb.config.durFrameHz, vb);
     const t = resolveTiming(phrases[2], seq, alignPredictedDurations(seq, [40, 6, 95, 5, 5, 95, 5, 6, 10, 90], vb.config.durFrameHz), 48000, vb.config.frameHz, 72000);
     expect(t.phonemes[2].start).toBeCloseTo(0.95 * 48000, -1);
+
+    // Without a duration model: the vowel still gets what the short consonant leaves, and the next onset does not move.
+    const byDefault = (notes: RenderNote[]) => {
+      const s = buildPhraseSequence(notes, 48000, vb.config.durFrameHz, vb);
+      return resolveTiming(notes, s, defaultTokenDurations(s), 48000, vb.config.frameHz, notes.at(-1)!.end).phonemes;
+    };
+    // The word is [a t s], of which the note has [a t]: 1 - 2 * 0.065 to 0.065.
+    expect(byDefault(phrases[2])[2].start).toBeCloseTo((0.87 / 0.935) * 48000, -1);
+    expect(byDefault([note("cat", 0, 240), note("kya", 240, 48240)]).find((p) => p.phoneme === "y")!.base_start).toBe(240);
   });
 
   it("gives velocity to the acoustic model only", async () => {

@@ -43,14 +43,14 @@ export function defaultTokenDurations(seq: PhraseSequence): Float32Array {
   let tok = 0;
   for (let w = 0; w < seq.wordDiv.length; w++) {
     const div = Number(seq.wordDiv[w]);
-    const dur = seq.wordDurSec[w];
+    const dur = seq.wordDurSec[w] || 1; // a word without time of its own is stretched to its note by resolveTiming
     const short = Array.from({ length: div }, (_, k) => {
       const note = seq.tokenNote[tok + k];
       return note >= 0 && !seq.notePhonemes[note].vowels[seq.tokenIndexInNote[tok + k]];
     });
     const count = short.filter(Boolean).length;
-    const each = seq.noteRest[w] || dur <= 0 ? DEFAULT_CONSONANT_SEC : Math.min(DEFAULT_CONSONANT_SEC, (dur * 0.6) / Math.max(1, count));
-    const rest = Math.max(0.01, dur - each * count) / Math.max(1, div - count);
+    const each = seq.noteRest[w] ? DEFAULT_CONSONANT_SEC : Math.min(DEFAULT_CONSONANT_SEC, (dur * 0.6) / Math.max(1, count));
+    const rest = (dur - each * count) / Math.max(1, div - count);
     for (let k = 0; k < div; k++) out[tok + k] = short[k] ? each : rest;
     tok += div;
   }
