@@ -4,7 +4,7 @@ import { buildPhraseSequence, preparePhraseLanguages } from "../phonemizer/index
 import { resampleAudio } from "../resample.ts";
 import { DeterministicRng, hashSeed } from "../rng.ts";
 import { LANGUAGE_ENUM, PARAM, type Rendered, type RenderRequest, type RenderTools } from "../types.ts";
-import { encodeTokens, type LoadedVoicebank, type ModuleName } from "../voicebank.ts";
+import { encodeTokens, type ModuleName } from "../voicebank.ts";
 import type { WebGpuRuntime } from "../webgpu.ts";
 import {
   applyNoteLoudness,
@@ -15,22 +15,9 @@ import {
   sampleParamFrames,
   scaleOpenUtauGender,
 } from "./curves.ts";
+import { checkAborted, type Model, type VoicebankSessions } from "./sessions.ts";
 import { speakerEmbeddingLane } from "./speakers.ts";
 import { alignPredictedDurations, defaultTokenDurations, resolveTiming, type ResolvedTiming } from "./timing.ts";
-
-export interface VoicebankSessions {
-  key: string;
-  vb: LoadedVoicebank;
-  linguisticDur: OrtTypes.InferenceSession | null;
-  linguisticPitch: OrtTypes.InferenceSession | null;
-  linguisticVariance: OrtTypes.InferenceSession | null;
-  duration: OrtTypes.InferenceSession | null;
-  pitch: OrtTypes.InferenceSession | null;
-  variance: OrtTypes.InferenceSession | null;
-  acoustic: OrtTypes.InferenceSession;
-  vocoder: OrtTypes.InferenceSession;
-  dispose(): Promise<void>;
-}
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -41,69 +28,6 @@ export function legacySpeedupForSteps(steps: number, maxSteps = 1000): number {
   let speedup = Math.max(1, Math.floor(maxSteps / Math.max(1, steps)));
   while (speedup > 1 && maxSteps % speedup !== 0) speedup--;
   return speedup;
-}
-
-function checkAborted(signal: AbortSignal) {
-  if (signal.aborted) {
-    throw signal.reason instanceof Error ? signal.reason : new Error("Render cancelled");
-  }
-}
-
-export async function createVoicebankSessions(
-  runtime: WebGpuRuntime,
-  key: string,
-  vb: LoadedVoicebank,
-  tools: RenderTools,
-): Promise<VoicebankSessions> {
-  const { config, archive, externalVocoder } = vb;
-  const loadedByPath = new Map<string, OrtTypes.InferenceSession>();
-
-  const loadOpt = async (path: string | null) => {
-    if (!path) return null;
-    const existing = loadedByPath.get(path);
-    if (existing) return existing;
-    checkAborted(tools.signal);
-    const session = await runtime.createSession(await archive.readBytes(path));
-    loadedByPath.set(path, session);
-    return session;
-  };
-
-  tools.progress(0.04);
-  const linguisticDur = await loadOpt(config.linguisticDurPath);
-  const duration = await loadOpt(config.durationPath);
-  tools.progress(0.1);
-  const linguisticPitch = await loadOpt(config.linguisticPitchPath);
-  const pitch = await loadOpt(config.pitchPath);
-  tools.progress(0.16);
-  const linguisticVariance = await loadOpt(config.linguisticVariancePath);
-  const variance = await loadOpt(config.variancePath);
-  tools.progress(0.22);
-  checkAborted(tools.signal);
-  const acoustic = await runtime.createSession(await archive.readBytes(config.acousticPath));
-  loadedByPath.set(config.acousticPath, acoustic);
-  tools.progress(0.28);
-  checkAborted(tools.signal);
-  const vocoderBytes = externalVocoder ? externalVocoder.bytes : await archive.readBytes(config.vocoderPath!);
-  const vocoder = await runtime.createSession(vocoderBytes);
-  tools.progress(0.32);
-
-  const uniqueSessions = [...new Set([...loadedByPath.values(), vocoder])];
-
-  return {
-    key,
-    vb,
-    linguisticDur,
-    linguisticPitch,
-    linguisticVariance,
-    duration,
-    pitch,
-    variance,
-    acoustic,
-    vocoder,
-    async dispose() {
-      await Promise.allSettled(uniqueSessions.map((s) => s.release()));
-    },
-  };
 }
 
 function pickOutput(
@@ -237,7 +161,7 @@ export async function synthesizePhrase(
   tools.progress(0.5);
 
   // Helper to run ph_dur-based linguistic encoder (pitch / variance) using post-timing active tokens
-  const runFrameLinguistic = async (session: OrtTypes.InferenceSession, modTiming: ResolvedTiming, module: ModuleName) => {
+  const runFrameLinguistic = async (session: Model, modTiming: ResolvedTiming, module: ModuleName) => {
     const ids = encodeTokens(modTiming.tokens, vb, module);
     const nTok = modTiming.tokens.length;
     const nWords = modTiming.wordDiv.length;

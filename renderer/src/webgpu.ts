@@ -9,11 +9,20 @@ export interface WebGpuRuntime {
   ort: typeof ort;
   adapterInfo: string;
   createSession(modelBytes: Uint8Array): Promise<ort.InferenceSession>;
+  /** Releases all sessions. ONNX Runtime keeps its device until then, also a lost one, and takes a new one after that. */
+  releaseSessions(sessions: ort.InferenceSession[]): Promise<void>;
+  /** The device of the sessions was lost. */
+  readonly lost: boolean;
+}
+
+interface GpuDeviceLike {
+  destroy(): void;
+  lost: Promise<unknown>;
 }
 
 interface WebGpuAdapterLike {
   info?: { vendor?: string; architecture?: string; description?: string };
-  requestDevice(): Promise<{ destroy(): void }>;
+  requestDevice(): Promise<GpuDeviceLike>;
 }
 
 interface WebGpuLike {
@@ -50,14 +59,34 @@ export async function initWebGpuRuntime(host: RendererHost): Promise<WebGpuRunti
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.proxy = false;
 
+  let device: GpuDeviceLike | null = null;
+  let lost = false;
+
   return {
     ort,
     adapterInfo,
+    get lost() {
+      return lost;
+    },
     async createSession(modelBytes: Uint8Array) {
-      return ort.InferenceSession.create(modelBytes, {
+      // ONNX Runtime never answers if it gets no adapter for a new device.
+      if (!device) await requireWebGpu();
+      const session = await ort.InferenceSession.create(modelBytes, {
         executionProviders: ["webgpu"],
         graphOptimizationLevel: "all",
       });
+      if (!device) {
+        const own = (device = (await ort.env.webgpu.device) as unknown as GpuDeviceLike);
+        void own.lost.then(() => {
+          if (device === own) lost = true;
+        });
+      }
+      return session;
+    },
+    async releaseSessions(sessions: ort.InferenceSession[]) {
+      device = null;
+      lost = false;
+      await Promise.allSettled(sessions.map((s) => s.release()));
     },
   };
 }

@@ -1,0 +1,44 @@
+/** Renders one phrase after the other, and keeps the models of the last voicebank (§31.16). */
+import { SessionStore } from "./pipeline/sessions.ts";
+import { synthesizePhrase } from "./pipeline/synth.ts";
+import type { Rendered, RendererHost, RenderRequest, RenderTools } from "./types.ts";
+import { loadVoicebank } from "./voicebank.ts";
+import type { WebGpuRuntime } from "./webgpu.ts";
+
+export function createRenderer(host: RendererHost, runtime: WebGpuRuntime) {
+  let cached: { key: string; store: SessionStore } | null = null;
+
+  return {
+    async render(request: RenderRequest, tools: RenderTools): Promise<Rendered> {
+      const voicebankName = request.state?.voicebank;
+      if (!voicebankName) {
+        throw new Error("No DiffSinger voicebank is selected. Add a .zip or .ouvb voicebank and select it.");
+      }
+      const vocoderName = request.state?.vocoder ?? null;
+      const key = `${voicebankName}\0${vocoderName ?? ""}`;
+
+      // The models on a lost device do not work any more.
+      if (cached && (cached.key !== key || runtime.lost)) {
+        const { store } = cached;
+        cached = null;
+        await store.dispose();
+      }
+      if (!cached) {
+        const vbBlob = await host.file("voicebanks", voicebankName);
+        const vocBlob = vocoderName ? await host.file("vocoders", vocoderName) : null;
+        cached = { key, store: new SessionStore(runtime, await loadVoicebank(vbBlob, vocBlob)) };
+      }
+
+      const failed = (cause?: unknown) =>
+        new Error("The GPU device was lost while the phrase was made. The next phrase starts the GPU again.", { cause });
+      let rendered: Rendered;
+      try {
+        rendered = await synthesizePhrase(runtime, await cached.store.load(tools), request, tools);
+      } catch (e) {
+        throw runtime.lost ? failed(e) : e;
+      }
+      if (runtime.lost) throw failed();
+      return rendered;
+    },
+  };
+}

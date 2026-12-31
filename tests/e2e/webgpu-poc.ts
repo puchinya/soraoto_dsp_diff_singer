@@ -3,6 +3,7 @@
  *  - Blocks all external network requests
  *  - Loads renderer/main.js inside a Blob URL Dedicated ES Module Worker (matching soraoto_dsl renderer.worker.ts)
  *  - Synthesizes a phrase with real minimal ONNX acoustic + vocoder models on WebGPU EP
+ *  - Verifies that a lost GPU device fails only the phrase that is made, and that a cancelled phrase leaves a working renderer
  *  - Verifies explicit error when WebGPU is unavailable (no CPU fallback). */
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -158,6 +159,13 @@ window.runRendererTest = async ({ disableWebGpu = false } = {}) => {
             throw new Error("missing file " + slot + "/" + name);
           },
         };
+        const devices = [];
+        const { requestDevice } = globalThis.GPUAdapter?.prototype ?? {};
+        if (requestDevice) GPUAdapter.prototype.requestDevice = async function (...args) {
+          const device = await requestDevice.apply(this, args);
+          devices.push(device);
+          return device;
+        };
         const t0 = performance.now();
         const renderer = await create(host);
         const initMs = performance.now() - t0;
@@ -169,12 +177,36 @@ window.runRendererTest = async ({ disableWebGpu = false } = {}) => {
         });
         const renderMs = performance.now() - t1;
         const ch0 = result.audio[0];
+
+        // Another pitch, as the kept results answer a request that was there before.
+        const again = async (step, at, act) => {
+          const stop = new AbortController();
+          let acted = false;
+          const notes = data.request.notes.map((n) => ({ ...n, pitch: 60 + step }));
+          try {
+            const r = await renderer.render({ ...data.request, notes }, {
+              signal: stop.signal,
+              progress: (v) => { if (!acted && v >= at) { acted = true; act?.(stop); } },
+            });
+            return r.audio[0].reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+          } catch (e) {
+            return String(e?.message ?? e);
+          }
+        };
+        const lose = () => devices.at(-1).destroy();
+        const recovery = {
+          during: await again(1, 0.5, lose),
+          after: await again(1, 0),
+          between: (lose(), await new Promise((r) => setTimeout(r, 50)), await again(2, 0)),
+          whileReading: (lose(), await new Promise((r) => setTimeout(r, 50)), await again(3, 0.28, (stop) => stop.abort(new Error("cancelled")))),
+          afterCancel: await again(3, 0),
+        };
         let peak = 0, finite = true;
         for (let i = 0; i < ch0.length; i++) {
           if (!Number.isFinite(ch0[i])) finite = false;
           peak = Math.max(peak, Math.abs(ch0[i]));
         }
-        self.postMessage({ ok: true, initMs, renderMs, length: ch0.length, lead: result.lead, peak, finite, phonemes: result.phonemes, progressCount: progressValues.length });
+        self.postMessage({ ok: true, initMs, renderMs, length: ch0.length, lead: result.lead, peak, finite, phonemes: result.phonemes, progressCount: progressValues.length, recovery });
       } catch (e) {
         self.postMessage({ ok: false, error: String(e?.message ?? e) });
       }
@@ -271,6 +303,11 @@ try {
   if (validated.length !== 2) throw new Error("phonemesOf validation failed");
   if (blockedExternal !== 0) {
     throw new Error(`Renderer attempted ${blockedExternal} external network request(s)`);
+  }
+
+  const { during, after, between, whileReading, afterCancel } = gpuRes.recovery;
+  if (!/GPU device was lost/.test(during) || whileReading !== "cancelled" || ![after, between, afterCancel].every((peak) => peak > 0)) {
+    throw new Error(`The renderer did not recover: ${JSON.stringify(gpuRes.recovery)}`);
   }
 
   // 2. Explicit error when WebGPU is unavailable (no CPU fallback)
