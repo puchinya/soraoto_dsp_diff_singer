@@ -419,13 +419,16 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
 
   // Bundled vocoder detection
   let vocoderPath: string | null = null;
+  const firstOnnxIn = (dir: string) =>
+    archive.list().find((e) => e.path.startsWith(`${dir}/`) && e.path.toLowerCase().endsWith(".onnx"))?.path ?? null;
   const useVocoderYaml = async (path: string) => {
     const vocCfg = asObj(parseYaml(await archive.readText(path)));
     const yamlDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    const named = asStr(vocCfg.model);
-    vocoderPath = named
-      ? resolveRelative(archive, yamlDir, named)
-      : (archive.list().find((e) => e.path.toLowerCase().endsWith(".onnx") && e.path.slice(0, Math.max(0, e.path.lastIndexOf("/"))) === yamlDir)?.path ?? null);
+    vocoderPath =
+      resolveRelative(archive, yamlDir, asStr(vocCfg.model) ?? "model.onnx") ??
+      findFirst(archive, [normalizePosix(`${yamlDir}/vocoder.onnx`)]) ??
+      // Any model will do in a folder of its own, but not beside the other models of the voicebank.
+      (yamlDir && yamlDir !== rootDir ? firstOnnxIn(yamlDir) : null);
     if (!vocoderPath) return; // the settings belong to the missing model
     sampleRate = asNum(vocCfg.sample_rate, sampleRate);
     hopSize = asNum(vocCfg.hop_size, hopSize);
@@ -444,10 +447,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     } else {
       const vocYamlPath = resolveRelative(archive, rootDir, isYaml ? rawVoc : `${rawVoc}/vocoder.yaml`);
       if (vocYamlPath) await useVocoderYaml(vocYamlPath);
-      if (!vocoderPath && !isYaml) {
-        const prefix = normalizePosix(`${rootDir}/${rawVoc}`) + "/";
-        vocoderPath = archive.list().find((e) => e.path.startsWith(prefix) && e.path.toLowerCase().endsWith(".onnx"))?.path ?? null;
-      }
+      else if (!isYaml) vocoderPath = firstOnnxIn(normalizePosix(`${rootDir}/${rawVoc}`));
     }
   }
   if (!vocoderPath) {
@@ -478,7 +478,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
         extMelBase = parseMelBase(vocCfg.mel_base);
         extPitchCtrl = asBool(vocCfg.pitch_controllable, extPitchCtrl);
         const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
-        extModelPath = resolveRelative(vocZip, yamlDir, asStr(vocCfg.model));
+        extModelPath = resolveRelative(vocZip, yamlDir, asStr(vocCfg.model) ?? "model.onnx");
       }
       extModelPath ??= vocZip.list().find((e) => e.path.toLowerCase().endsWith(".onnx"))?.path ?? null;
       if (!extModelPath) {

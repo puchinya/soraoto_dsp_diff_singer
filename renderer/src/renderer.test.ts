@@ -595,6 +595,7 @@ describe("voicebank handling that matches OpenUtau", () => {
     expect(() => lane("acoustic", "other/soft")).toThrow(/not in this voicebank/);
     expect(speakerIndex(["embeds/normal", "embeds/high"], "embeds/high")).toBe(1);
     expect(speakerIndex(["embeds/normal", "embeds/high"], "gh")).toBe(-1);
+    expect(speakerIndex(["high"], "embeds/high")).toBe(-1);
   });
 
   it("finds speakers whose names look like numbers", async () => {
@@ -620,6 +621,17 @@ describe("voicebank handling that matches OpenUtau", () => {
     // Without `model`, the settings belong to the model beside them.
     const unnamed = await load({ "dsvocoder/vocoder.yaml": "hop_size: 256\nmel_base: e\n", "dsvocoder/vocoder.onnx": model });
     expect([unnamed.config.vocoderPath, unnamed.config.hopSize, unnamed.config.vocoderMelBase]).toEqual(["dsvocoder/vocoder.onnx", 256, "e"]);
+    // OpenUtau reads model.onnx when `model` is omitted. The other models of the voicebank are never the vocoder.
+    const settings = "hop_size: 256\n";
+    const selected = async (files: Record<string, string | Uint8Array>) => {
+      const { vocoderPath, hopSize } = (await load(files)).config;
+      return [vocoderPath, hopSize];
+    };
+    expect(await selected({ "dsvocoder/vocoder.yaml": settings, "dsvocoder/extra.onnx": model, "dsvocoder/model.onnx": model })).toEqual(["dsvocoder/model.onnx", 256]);
+    expect(await selected({ "vocoder.yaml": settings, "vocoder.onnx": model })).toEqual(["vocoder.onnx", 256]);
+    const nested = { "bank/dsconfig.yaml": "acoustic: acoustic.onnx\nvocoder: vocoder.yaml\n", "bank/acoustic.onnx": model, "bank/phonemes.txt": "SP\na\n", "bank/vocoder.yaml": settings };
+    await expect(loadVoicebank(makeZip(Object.entries(nested).map(([path, body]) => ({ path, body }))))).rejects.toThrow(/No vocoder found/);
+    expect(await selected({ "dsconfig.yaml": "acoustic: acoustic.onnx\nvocoder: nsf\n", "nsf/vocoder.yaml": settings, "nsf/nsf.onnx": model })).toEqual(["nsf/nsf.onnx", 256]);
     expect([broken.config.vocoderPath, broken.config.hopSize, broken.config.vocoderMelBase]).toEqual(["other.onnx", 512, "e"]);
     // A vocoder that the user chose comes before both (specification §5).
     const external = makeZip([{ path: "vocoder.yaml", body: "model: x.onnx\nhop_size: 256\n" }, { path: "x.onnx", body: new Uint8Array([7]) }]);
@@ -757,13 +769,14 @@ describe("voicebank handling that matches OpenUtau", () => {
     class Tensor {
       constructor(readonly type: string, readonly data: ArrayLike<number | bigint>, readonly dims: readonly number[]) {}
     }
-    const seen: Record<string, { a?: number; speaker?: number }> = {};
+    const seen: Record<string, { a?: number; speaker?: number; mel?: number }> = {};
     const session = (name: string, inputNames: string[], output: string) => ({
       inputNames,
       async run(feeds: Record<string, Tensor>) {
         seen[name] = {
           a: feeds.tokens && Number(Array.from(feeds.tokens.data).find((id) => Number(id) !== 0)),
           speaker: feeds.spk_embed && Number(feeds.spk_embed.data[0]),
+          mel: feeds.mel && Number(feeds.mel.data[0]),
         };
         const length = Object.values(feeds)[0].dims[1];
         return { [output]: new Tensor("float32", new Float32Array(length).fill(1), [1, length]) };
@@ -781,10 +794,11 @@ describe("voicebank handling that matches OpenUtau", () => {
       vocoder: session("vocoder", ["mel"], "waveform"),
     } as unknown as VoicebankSessions;
     const request = { sample_rate: 48000, length: 24000, notes: [note("a", 0, 24000)], parameters: [], state: null };
-    await synthesizePhrase({ ort: { Tensor } } as unknown as WebGpuRuntime, sessions, request, {
+    const render = () => synthesizePhrase({ ort: { Tensor } } as unknown as WebGpuRuntime, sessions, request, {
       signal: new AbortController().signal,
       progress: () => {},
     });
+    await render();
     expect(seen).toMatchObject({
       linguisticDur: { a: 10 },
       linguisticPitch: { a: 11 },
@@ -794,6 +808,12 @@ describe("voicebank handling that matches OpenUtau", () => {
       pitch: { speaker: 11 },
       variance: { speaker: 12 },
     });
+    // The mel is converted between the bases of the two models (DiffSingerRenderer.cs).
+    for (const [acoustic, vocoder, factor] of [["e", "10", 0.434294], ["10", "e", 2.30259], ["e", "e", 1]] as const) {
+      Object.assign(vb.config, { acousticMelBase: acoustic, vocoderMelBase: vocoder });
+      await render();
+      expect(seen.vocoder.mel).toBeCloseTo(factor);
+    }
   });
 
   it("reports missing phonemes and speaker embeddings instead of using others", async () => {
