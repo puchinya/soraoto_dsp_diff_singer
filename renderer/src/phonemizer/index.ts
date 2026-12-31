@@ -202,6 +202,11 @@ function lyricText(lyric: RenderLyric | undefined): string {
   return (lyric?.reading?.trim() || lyric?.surface?.trim() || "").normalize("NFC");
 }
 
+/** Whether two notes belong to a chord: every note of one has the same lyric and the same place in its melisma. */
+export function sameChord(a: RenderNote, b: RenderNote): boolean {
+  return a.start === b.start && lyricText(a.lyric) === lyricText(b.lyric) && (a.lyric?.index ?? 0) === (b.lyric?.index ?? 0);
+}
+
 /** Phonemes of a lyric, or null if it is unknown. OpenUtau does not guess it then, but leaves the note silent and says so. */
 function phonemizeForLanguage(text: string, lang: string, vb: LoadedVoicebank): string[] | null {
   const vocab = vb.vocabs.dur.phonemeToId;
@@ -246,8 +251,7 @@ function phonemizeNotes(notes: RenderNote[], forcedLang: string, vb: LoadedVoice
       const before = notes[next - 1];
       const mark = lyricText(lyric);
       const place = lyric?.index ?? 0;
-      // Every note of a chord has the same lyric and the same place in its melisma. One voice sings it once.
-      if (start === before.start && mark === lyricText(before.lyric) && place === (before.lyric?.index ?? 0)) continue;
+      if (sameChord(before, notes[next])) continue; // one voice sings it once
       const prolongs = place > 0 || /^\+[~*]/.test(mark) || stripPunctuation(mark) === "ー";
       if (!prolongs && !mark.startsWith("+")) break;
       if (!prolongs && start > before.start) singers.push(next);

@@ -1166,6 +1166,10 @@ describe("voicebank handling that matches OpenUtau", () => {
     const voices = [note("か", 0, 24000), note("に", 0, 24000), note("に", 24000, 48000, { index: 1 }), note("に", 24000, 48000)];
     const kana = await load({ "phonemes.txt": "SP\nAP\na\ni\nk\nn\n" });
     expect(buildPhraseSequence(voices, 48000, 86, kana).notePhonemes.map((n) => n.phonemes.join(" "))).toEqual(["k a", "n i", "", "n i"]);
+    // Nor do offsets on the held note move the word that another voice starts with it.
+    const other = [note("に", 0, 24000), note("か", 24000, 48000), note("に", 24000, 48000, { index: 1 })].map((n, i) => ({ ...n, phonemes: i === 2 ? [{ index: 1, offset: 4800 }] : [] }));
+    const os = buildPhraseSequence(other, 48000, 86, kana);
+    expect(resolveTiming(other, os, defaultTokenDurations(os), 48000, 86, 48000).phonemes.every((p) => p.start === p.base_start)).toBe(true);
     expect(sung(row(["cat", "ー。"]))).toEqual(["k a t", ""]);
   });
 
