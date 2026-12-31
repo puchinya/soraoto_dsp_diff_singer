@@ -29,6 +29,9 @@ var singer = (DiffSingerSinger)SingerManager.Inst.Singers.Values.First(s => s.Si
 singer.EnsureLoaded();
 if (!singer.Loaded) throw new Exception($"The singer was not loaded: {string.Join("; ", singer.Errors)}");
 
+if (singer.dsConfig.sample_rate != 44100 || singer.dsConfig.hop_size != 512 || !singer.HasPitchPredictor || !singer.HasVariancePredictor)
+    throw new Exception("The comparison needs a voicebank of 44.1 kHz and hop size 512, with a pitch and a variance model.");
+
 var project = new UProject();
 Ustx.AddDefaultExpressions(project);
 project.RegisterExpression(new UExpressionDescriptor("velocity (curve)", "velc", 0, 200, 100) { type = UExpressionType.Curve });
@@ -41,7 +44,7 @@ track.RendererSettings.Renderer = renderer;
 var part = new UVoicePart { trackNo = 0, position = 0 };
 project.parts.Add(part);
 foreach (var n in score.Notes) {
-    var note = UNote.Create();
+    var note = project.CreateNote(); // As the app, with the default portamento.
     (note.position, note.duration, note.tone, note.lyric) = (n.Position, n.Duration, n.Tone, n.Lyric);
     part.notes.Add(note);
 }
@@ -99,7 +102,8 @@ var pitches = new List<object>();
             if (x >= phrase.position + phrase.duration) i = result.tones.Length - 1;
             int at = Math.Clamp((x - (phrase.position - part.position - phrase.leading)) / 5, 0, phrase.pitches.Length - 1);
             int y = (int)(result.tones[i] * 100 - phrase.pitchesBeforeDeviation[at]);
-            curve.Set(x, y, lastX ?? x, lastY ?? y);
+            var range = project.expressions[Ustx.PITD];
+            if (y > range.min) curve.Set(x, (int)Math.Min(y, range.max), lastX ?? x, (int)Math.Clamp(lastY ?? y, range.min, range.max));
             (lastX, lastY) = (x, y);
         }
     }
@@ -114,6 +118,8 @@ foreach (var phrase in phrases) {
     var result = renderer.Render(phrase, new Progress(phrase.phones.Length), 0, stop, false);
     var frameMs = singer.dsConfig.frameMs();
     var variance = singer.getVariancePredictor().Process(phrase);
+    if (variance.breathiness == null || variance.tension == null || Math.Abs(variance.frameMs - frameMs) > 1e-3)
+        throw new Exception("The comparison needs a variance model of breathiness and tension with the frames of the acoustic model.");
     var file = $"{output}.{index++}.f32";
     File.WriteAllBytes(file, result.samples.SelectMany(BitConverter.GetBytes).ToArray());
     made.Add(new {
@@ -122,9 +128,9 @@ foreach (var phrase in phrases) {
         // What the models get, every 5 ticks: with the "pitd" curve.
         pitchMs = phrase.pitches.Select((_, i) => project.timeAxis.TickPosToMsPos(phrase.position - phrase.leading + i * 5)),
         pitch = phrase.pitches.Select(p => p / 100),
-        breathiness = variance.breathiness!.Select(v => DiffSingerUtils.ApplyVarianceDelta(Ustx.BREC, v, score.Curves?.GetValueOrDefault("brec") ?? 0)),
-        tension = variance.tension!.Select(v => DiffSingerUtils.ApplyVarianceDelta(Ustx.TENC, v, score.Curves?.GetValueOrDefault("tenc") ?? 0)),
-        varianceFrameMs = variance.frameMs, varianceHead = variance.headFrames,
+        breathiness = variance.breathiness.Select(v => DiffSingerUtils.ApplyVarianceDelta(Ustx.BREC, v, score.Curves?.GetValueOrDefault("brec") ?? 0)),
+        tension = variance.tension.Select(v => DiffSingerUtils.ApplyVarianceDelta(Ustx.TENC, v, score.Curves?.GetValueOrDefault("tenc") ?? 0)),
+        varianceFrameMs = variance.frameMs,
     });
 }
 File.WriteAllText($"{output}.json", JsonSerializer.Serialize(new {

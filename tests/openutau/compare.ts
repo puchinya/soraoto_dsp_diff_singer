@@ -71,6 +71,7 @@ export function compare(first: string, second: string) {
   const from = a.phonemes[0].ms, to = a.phonemes.at(-1)!.end, times: number[] = [];
   for (let t = from; t < to; t += 5) times.push(t);
   const vowel = (t: number) => a.phonemes.some((p) => /\/[aeiouN]$/.test(p.name) && t > p.ms + 20 && t < p.end - 20);
+  if (!times.some(vowel)) throw new Error("No phoneme is a vowel with the prefix of its language, like ja/a");
   const la = times.map((t) => levels(a, t)), lb = times.map((t) => levels(b, t));
   return {
     startMs: sum(a.phonemes.map((p, i) => b.phonemes[i].ms - p.ms)),

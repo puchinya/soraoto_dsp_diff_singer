@@ -2,8 +2,8 @@
  *
  *  OPENUTAU_SOURCE=<checkout of OpenUtau> VOICEBANK_PATH=<voicebank.zip> node tests/openutau/run.ts [score ...]
  *
- *  Needs the .NET SDK. Its packages come from nuget.org. The voicebank must sing Japanese. Copies of its models and all
- *  sounds stay in build/openutau, which is not in the repository. */
+ *  Needs macOS and the .NET SDK, whose packages come from nuget.org. The document lists what the voicebank must have.
+ *  Copies of its models and all sounds stay in build/openutau, which is not in the repository. */
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -11,13 +11,22 @@ import { promisify } from "node:util";
 import { makeNoise, NOISE_INPUT, NOISE_LENGTH, noiseAsInput } from "../../renderer/src/onnx-noise.ts";
 import { compare } from "./compare.ts";
 
-/** The largest mean differences that are allowed with the same noise. The start of the phonemes may differ by less than a tick. */
-const LIMITS = { startMs: 1, pitchCents: 4, breathinessDb: 0.3, tension: 0.1, levelDb: 0.6, melDb: 1.4 };
+/** The differences that are allowed with the same noise: the mean, 95 % of them, and the largest one, which shows faults of
+ *  a single place. They lie a little above what the scores give. The start of a phoneme may differ by less than a tick. */
+const LIMITS = {
+  startMs: [0.2, 0.5, 0.6],
+  pitchCents: [2.4, 8, 40],
+  breathinessDb: [0.2, 0.6, 4],
+  tension: [0.03, 0.1, 0.6],
+  levelDb: [0.25, 1.3, 4.5],
+  melDb: [1.1, 3.6, 30],
+};
 
 const here = import.meta.dirname;
 const work = path.resolve(here, "../../build/openutau");
 const { OPENUTAU_SOURCE: source, VOICEBANK_PATH: voicebank } = process.env;
 if (!source || !voicebank) throw new Error("Set OPENUTAU_SOURCE and VOICEBANK_PATH.");
+if (process.platform !== "darwin") throw new Error("This runs only on macOS: OpenUtau keeps its files elsewhere on other systems, and the browser is started for Metal.");
 const run = promisify(execFile);
 const env = { ...process.env, OPENUTAU_SOURCE: path.resolve(source), DOTNET_CLI_TELEMETRY_OPTOUT: "1" };
 
@@ -72,11 +81,11 @@ for (const name of names) {
   await run("node", [path.join(here, "soraoto-render.ts"), path.join(work, "voicebank.zip"), score(name), out(name, "soraoto")]);
   const result = compare(out(name, "openutau"), out(name, "soraoto.0"));
   console.log(`\n${name}`);
-  for (const [what, limit] of Object.entries(LIMITS)) {
+  for (const [what, limits] of Object.entries(LIMITS)) {
     const { mean, p95, max, bias } = result[what as keyof typeof result];
-    const ok = mean <= limit;
+    const ok = [mean, p95, max].every((value, i) => value <= limits[i]);
     failed ||= !ok;
-    console.log(`  ${ok ? "PASS" : "FAIL"} ${what.padEnd(14)} mean ${mean} (limit ${limit}), 95% ${p95}, largest ${max}, bias ${bias}`);
+    console.log(`  ${ok ? "PASS" : "FAIL"} ${what.padEnd(14)} mean ${mean}, 95% ${p95}, largest ${max} (limits ${limits.join(", ")}), bias ${bias}`);
   }
 }
 if (failed) process.exitCode = 1;
