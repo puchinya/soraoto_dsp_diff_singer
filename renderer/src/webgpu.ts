@@ -9,15 +9,43 @@ export interface WebGpuRuntime {
   ort: typeof ort;
   adapterInfo: string;
   createSession(modelBytes: Uint8Array): Promise<ort.InferenceSession>;
+  /** Releases all sessions. ONNX Runtime keeps its device until then, also a lost one, and takes a new one after that. */
+  releaseSessions(sessions: ort.InferenceSession[]): Promise<void>;
+  /** The device of the sessions was lost. */
+  readonly lost: boolean;
+  /** The same after an error, which may come shortly before the news that the device was lost. */
+  lostAfterError(): Promise<boolean>;
+}
+
+interface GpuDeviceLike {
+  destroy(): void;
+  lost: Promise<unknown>;
 }
 
 interface WebGpuAdapterLike {
   info?: { vendor?: string; architecture?: string; description?: string };
-  requestDevice(): Promise<{ destroy(): void }>;
+  requestDevice(): Promise<GpuDeviceLike>;
 }
 
 interface WebGpuLike {
   requestAdapter(options?: { powerPreference?: string }): Promise<WebGpuAdapterLike | null>;
+}
+
+/** An ONNX model that returns its only input. */
+const SMALLEST_MODEL = Uint8Array.from([
+  8, 8, 58, 55, 10, 16, 10, 1, 120, 18, 1, 121, 34, 8, ...new TextEncoder().encode("Identity"), 18, 1, 103,
+  90, 15, 10, 1, 120, 18, 10, 10, 8, 8, 1, 18, 4, 10, 2, 8, 1,
+  98, 15, 10, 1, 121, 18, 10, 10, 8, 8, 1, 18, 4, 10, 2, 8, 1,
+  66, 2, 16, 17,
+]);
+
+/** Ends the thread with an error. The host then starts a new one, and asks for the phrase again (§31.16). */
+function endThread(cause: unknown): Promise<never> {
+  setTimeout(() => {
+    // The host gets only the text.
+    throw new Error(`ONNX Runtime does not work any more: ${cause instanceof Error ? cause.message : cause}`);
+  });
+  return new Promise(() => {});
 }
 
 /** Verifies WebGPU availability in the current Worker/browser context. */
@@ -50,14 +78,57 @@ export async function initWebGpuRuntime(host: RendererHost): Promise<WebGpuRunti
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.proxy = false;
 
+  let first: ort.InferenceSession | null = null;
+  let loss: Promise<void> = new Promise(() => {});
+  let lost = false;
+
+  const create = (bytes: Uint8Array) =>
+    ort.InferenceSession.create(bytes, { executionProviders: ["webgpu"], graphOptimizationLevel: "all" });
+
+  /** Makes a session of a model that cannot fail by itself. If it fails, ONNX Runtime is broken: after it got no device,
+   *  or stopped in the middle of making a session, each later session fails, or blocks the thread. */
+  const probe = () => create(SMALLEST_MODEL);
+
+  /** Takes a device. */
+  const start = async () => {
+    await requireWebGpu();
+    try {
+      first = await probe();
+    } catch (e) {
+      return endThread(e);
+    }
+    const own = first;
+    const device = (await ort.env.webgpu.device) as unknown as GpuDeviceLike;
+    loss = device.lost.then(() => {
+      if (first === own) lost = true;
+    });
+  };
+
   return {
     ort,
     adapterInfo,
+    get lost() {
+      return lost;
+    },
+    async lostAfterError() {
+      await Promise.race([loss, new Promise((resolve) => setTimeout(resolve, 100))]);
+      return lost;
+    },
     async createSession(modelBytes: Uint8Array) {
-      return ort.InferenceSession.create(modelBytes, {
-        executionProviders: ["webgpu"],
-        graphOptimizationLevel: "all",
-      });
+      if (!first) await start();
+      try {
+        return await create(modelBytes);
+      } catch (e) {
+        const session = await probe().catch(() => endThread(e));
+        await session.release();
+        throw e;
+      }
+    },
+    async releaseSessions(sessions: ort.InferenceSession[]) {
+      const all = first ? [first, ...sessions] : sessions;
+      first = null;
+      lost = false;
+      await Promise.allSettled(all.map((s) => s.release()));
     },
   };
 }

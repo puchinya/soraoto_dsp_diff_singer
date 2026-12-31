@@ -108,12 +108,24 @@ window.runRealVoicebank = async ({ hasVocoder }) => {
         const coldMs = performance.now() - t1;
 
         // 2. Warm render (sessions cached in VRAM)
+        // A pause before each measurement, as the GPU gets slower under load that does not stop.
+        const pause = () => new Promise((r) => setTimeout(r, 3000));
+        await pause();
         const t2 = performance.now();
         const r2 = await renderer.render(data.req2, {
           signal: new AbortController().signal,
           progress: (p) => console.log("[worker] warm progress:", p.toFixed(2), "at", Math.round(performance.now() - t2), "ms"),
         });
         const warmMs = performance.now() - t2;
+
+        // 3. The same phrase with more breath: the models before the acoustic model have nothing new to do
+        await pause();
+        const t3 = performance.now();
+        await renderer.render({ ...data.req2, parameters: [...data.req2.parameters, { id: 4, control_hz: 100, values: [0.5] }] }, {
+          signal: new AbortController().signal,
+          progress: (p) => console.log("[worker] edit progress:", p.toFixed(2), "at", Math.round(performance.now() - t3), "ms"),
+        });
+        const editMs = performance.now() - t3;
 
         const stats = (arr) => {
           let peak = 0, sq = 0, finite = true;
@@ -132,6 +144,7 @@ window.runRealVoicebank = async ({ hasVocoder }) => {
           initMs,
           coldMs,
           warmMs,
+          editMs,
           cold: { ...stats(r1.audio[0]), lead: r1.lead, phonemes: r1.phonemes },
           warm: { ...stats(r2.audio[0]), lead: r2.lead, phonemes: r2.phonemes },
           pcm: Array.from(r1.audio[0]),
@@ -246,6 +259,7 @@ try {
         initMs: Math.round(res.initMs),
         coldMs: Math.round(res.coldMs),
         warmMs: Math.round(res.warmMs),
+        editMs: Math.round(res.editMs),
         coldAudioSec: Number(audioSec1.toFixed(2)),
         warmAudioSec: Number(audioSec2.toFixed(2)),
         warmRtf: Number((res.warmMs / 1000 / audioSec2).toFixed(3)),

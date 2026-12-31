@@ -26,8 +26,9 @@ soraoto_dsp_diff_singer/
 ├── renderer/
 │   ├── package.json            onnxruntime-web / esbuild / vitest / @playwright/test
 │   └── src/
-│       ├── main.ts             §31.16 エントリ (create / render)
-│       ├── webgpu.ts           WebGPU 検査 + ORT WebGPU EP 初期化・セッションキャッシュ
+│       ├── main.ts             §31.16 エントリ (create)
+│       ├── renderer.ts         render・音源の切り替え・デバイスロストからの復帰
+│       ├── webgpu.ts           WebGPU 検査 + ORT WebGPU EP 初期化・デバイスロストの検出
 │       ├── zip.ts              Blob ベースのオンデマンド ZIP 展開
 │       ├── voicebank.ts        dsconfig.yaml / character.yaml / 話者・辞書読み込み
 │       ├── phonemizer/
@@ -35,12 +36,11 @@ soraoto_dsp_diff_singer/
 │       │   ├── dictionary.ts   dsdict-*.yaml / dictionary.txt パーサ
 │       │   └── ja.ts           日本語かな・ローマ字・メリスマ・AP/SP 処理
 │       ├── pipeline/
-│       │   ├── index.ts        パイプライン制御・進捗・キャンセル
-│       │   ├── timing.ts       Duration 推論 + phoneme_offsets 適用 + phonemes 生成
-│       │   ├── pitch.ts        Pitch 推論 + pitch_curve 適用
-│       │   ├── variance.ts     Variance 推論 + パラメータ曲線適用
-│       │   ├── acoustic.ts     Acoustic 推論 (Diffusion / Rectified Flow)
-│       │   └── vocoder.ts      NSF-HiFiGAN 推論 + リサンプル
+│       │   ├── sessions.ts     モデルの読み込みと保持・モデルの結果の再利用
+│       │   ├── synth.ts        各モデルの推論・進捗・キャンセル
+│       │   ├── timing.ts       音素の時間割り当て + phoneme_offsets 適用 + phonemes 生成
+│       │   ├── curves.ts       ピッチとパラメータの曲線・音量
+│       │   └── speakers.ts     話者埋め込み
 │       ├── rng.ts              決定的 PRNG・ONNX Random ノードシード固定
 │       └── resample.ts         Windowed-Sinc リサンプラ
 ├── scripts/
@@ -93,9 +93,15 @@ soraoto_dsp_diff_singer/
 - いずれかが利用不可の場合は即座に例外を投げ、Web Player の合成エラー表示へ理由を伝える（CPU フォールバックは行わない）。
 
 ### 3.4 セッションキャッシュとメモリ管理
-- `InferenceSession` は `(voicebankKey, vocoderKey)` ごとに Worker 内でキャッシュする。
-- 音源が切り替わったときは古いセッションを `release()` してから新しいセッションを構築し、GPU VRAM の枯渇を防ぐ。
-- 推論に使った一時 `Tensor` は各ステージ完了時に確実に `dispose()` する。
+- `InferenceSession` は、最後に使った音源とボコーダの組の分だけを `SessionStore`（`pipeline/sessions.ts`）に持つ。モデルを 1 つ読むたびに加えるので、読み込み中に要求が取り消されても、次の要求は残りのモデルだけを読む。
+- 音源が切り替わったときは、読み込みの途中だったものも含め、古いセッションをすべて `release()` してから新しいセッションを構築し、GPU VRAM の枯渇を防ぐ。
+- デバイスが失われたら（`device.lost`）、次の要求ですべてのセッションを解放し、読み直す。ONNX Runtime は、セッションが 1 つでも残っている間は失われたデバイスを使い続け、すべて解放すると新しいデバイスを取る。デバイスを取る前に §3.3 の検査を行う。
+- ONNX Runtime は、デバイスを取れなかった後と、セッションを作る途中で例外が起きた後（GPU プロセスの異常終了、メモリの不足など）は、二度とセッションを作れない（エラーを返し続けるか、Worker ごと止まる）。中からは直せないため、デバイスを取るときと、モデルを読めなかったときに、最小のモデルでセッションを作ってみて、それも失敗したら Worker を例外で終わらせる。ホストは Worker を 1 度だけ作り直し、同じフレーズをもう一度頼む（§31.16）。
+
+### 3.5 モデルの結果の再利用
+- モデルの出力を、`state.seed`、モデル、全入力（名前、型、形、値）の SHA-256 をキーにして `ResultCache` に持つ。入力が同じモデルは実行しない。`breathiness` だけを変えたときは、音素長、ピッチ、バリアンスの結果を使い、音響モデルから先だけを実行する。
+- 出力の合計は 64 MiB（歌声で約 5 分）までとし、最後に使ってから最も長いものから捨てる。音源の切り替えとデバイスロストでは、すべて捨てる。
+- 出力は CPU 側のメモリにある。使う側は書き換えてはならない。
 
 ---
 
@@ -135,7 +141,7 @@ soraoto_dsp_diff_singer/
   5. **Vocoder (`vocoder.onnx`) → リサンプル**
      - 入力: `mel`, `f0`
      - 出力: `waveform` (`[1, N]`, `vocoder_sr`)
-     - `vocoder_sr !== request.sample_rate` の場合、Windowed-Sinc（Kaiser 窓）リサンプラで `request.sample_rate` へ変換し、`Float32Array` 1 チャンネルと `lead`・`phonemes` を返す。
+     - `vocoder_sr !== request.sample_rate` の場合、Windowed-Sinc（Blackman-Harris 窓）リサンプラで `request.sample_rate` へ変換し（係数は、44.1 → 48 kHz なら 160 通りを最初に計算して使い回す）、`Float32Array` 1 チャンネルと `lead`・`phonemes` を返す。
 
 ### 4.4 拡散ノイズの決定性対策（`rng.ts`）
 - `request` の正規化 JSON と `state.seed` から 32 bit 決定性シード（FNV-1a / SHA-256 先頭 4 バイト）を生成する。
@@ -165,5 +171,5 @@ soraoto_dsp_diff_singer/
 | Rust 単体 | `cargo test` (`soraoto-plugin-sdk/testing`) | ステート往復、不正ステート拒否、ZIP メタデータ検査、コマンド・メニュー動作、`rendered` バス＋`level` 処理 |
 | ABI 適合 | `../soraoto_dsl/tools/soraoto-abi/soraoto_abi_check.py` | 静的検査＋`wasmtime` 動的検査（`dylink.0`, `simd128`, `shared-memory`, 非可変静的領域, ライフサイクル） |
 | GUI 検査 | `../soraoto_dsl/engine/ui/screen.ts` (`readScreen`) | `archive/ui/main.soraotoui` の構文・型・プロフィール整合 |
-| Renderer 単体 | `vitest` | ZIP オンデマンド展開、日本語音素化、メリスマ、`phoneme_offsets` 制約、曲線リサンプル、Sinc リサンプラ、WebGPU 非対応エラー |
-| WebGPU E2E | Playwright (Chromium WebGPU 有効) | Blob URL Dedicated Worker＋COOP/COEP＋通信遮断下で `onnxruntime-web` WebGPU EP が実 ONNX モデルを推論し有限 PCM と `phonemes` を返すこと |
+| Renderer 単体 | `vitest` | ZIP オンデマンド展開、日本語音素化、メリスマ、`phoneme_offsets` 制約、曲線リサンプル、Sinc リサンプラ、モデルの結果の再利用と上限、取り消し後の再開、デバイスロスト、WebGPU 非対応エラー |
+| WebGPU E2E | Playwright (Chromium WebGPU 有効) | Blob URL Dedicated Worker＋COOP/COEP＋通信遮断下で `onnxruntime-web` WebGPU EP が実 ONNX モデルを推論し有限 PCM と `phonemes` を返すこと。GPU デバイスを破棄した後と、読み込みを取り消した後の要求が成功すること。ホストの実装の上で、読み込み中と推論中に GPU プロセスを落とした後と、読み込み中にメモリの確保が失敗した後の要求が成功すること |
