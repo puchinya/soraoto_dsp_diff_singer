@@ -103,7 +103,7 @@ export class SessionStore {
       const bytes = await read();
       checkAborted(signal);
       const { model, left } = noiseAsInput(bytes);
-      if (left.length > 0) console.warn(`${id || "The vocoder"} gives another sound each time, because of these ONNX nodes: ${left.join(", ")}`);
+      if (left.length > 0) console.warn(`${id || "The vocoder"} may give another sound each time, because of these ONNX nodes: ${left.join(", ")}`);
       own = { session: await this.#runtime.createSession(model ?? bytes), noisy: model !== null };
       this.#sessions.set(id, own);
     }

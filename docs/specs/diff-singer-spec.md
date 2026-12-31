@@ -180,9 +180,10 @@
 - 要求のほかの内容を変えても、乱数の種は変わらない。ただし、モデルはフレーズ全体を見て計算するため、編集の影響はほかの場所にも及び得る。
 - グラフの中で乱数を作るモデル（`RandomNormal`、`RandomNormalLike`、`RandomUniform`、`RandomUniformLike`、`Bernoulli`）は、読み込むときに、乱数を入力として受け取る形に書き換える。乱数の分布は変えない。
 - 次の乱数は書き換えられず、合成のたびに音が変わり得る。モデルの名前と演算の名前をコンソールに警告し、合成は続ける。
-  - `Multinomial`、`Scan` の中、モデルの中で定義した関数の中の乱数
+  - `Multinomial`、学習モードの `Dropout`（3 番目の入力を持つもの）、`Scan` の中、モデルの中で定義した関数の中の乱数
   - opset 10 以前のモデルの乱数と、opset 14 以前で `dtype` を省略した `RandomNormalLike`、`RandomUniformLike`、`Bernoulli`
   - 16、32、64 bit 浮動小数点以外の型の正規乱数と一様乱数
+- opset 13 以前のモデルで、乱数の形の 2 番目以降の次元が 0 のものは、推論が失敗する。
 - ただし WebGPU の浮動小数点演算は GPU やドライバによって最下位ビット単位の差が生じ得るため、`descriptor.deterministic_dsp` は `false` とする。
 
 ---

@@ -1,5 +1,5 @@
 import * as ort from "onnxruntime-web";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SessionStore } from "./pipeline/sessions.ts";
 import { makeNoise, NOISE_INPUT, NOISE_LENGTH, noiseAsInput } from "./onnx-noise.ts";
 import type { LoadedVoicebank } from "./voicebank.ts";
@@ -82,6 +82,20 @@ describe("noise of ONNX models", () => {
     }
   });
 
+  it("keeps it there with 16 bits too", async () => {
+    const largest = new Float32Array(NOISE_LENGTH).fill(9);
+    const back = node("Cast", ["n"], "y", int("to", 1));
+    for (const [low, high] of [[0, 1], [-1, 5], [-3, 0], [-5, -2], [0, 0.3]]) {
+      const attributes = [float("low", low), float("high", high)];
+      const short = await run(simple([node("RandomUniformLike", ["x"], "n", int("dtype", 10), ...attributes), back]), x(1, 1), largest);
+      const ofInput = await run(simple([node("Cast", ["x"], "s", int("to", 10)), node("RandomUniformLike", ["s"], "n", ...attributes), back]), x(1, 1), largest);
+      for (const { data } of [short, ofInput]) {
+        expect(data[0]).toBeLessThan(high);
+        expect(data[0]).toBeCloseTo(high, 2);
+      }
+    }
+  });
+
   it("does not repeat the noise within a tensor, also if a sample needs many numbers", async () => {
     // The vocoder of a real voicebank: 180 frames of 512 samples with 9 harmonics.
     const samples = 180 * 512;
@@ -100,6 +114,9 @@ describe("noise of ONNX models", () => {
   it("gives each node other numbers", async () => {
     const { data } = await run(simple([normalLike("a"), normalLike("b"), node("Concat", ["a", "b"], "y", int("axis", 0))]), x(1, 5000));
     for (let lag = -20; lag <= 20; lag++) expect(correlation(data, 50, 5050 + lag, 4900)).toBeLessThan(0.06);
+    // Nor the same ones in rows near each other.
+    const rows = await run(simple([normalLike("a"), normalLike("b"), node("Concat", ["a", "b"], "y", int("axis", 0))]), x(20, 1000));
+    for (let row = 0; row < 20; row++) expect(correlation(rows.data, 5050, (20 + row) * 1000 + 50, 900)).toBeLessThan(0.15);
   });
 
   it("takes every shape and type", async () => {
@@ -127,7 +144,17 @@ describe("noise of ONNX models", () => {
     const loop = model(graph(node("Loop", ["count", ""], "y", [...text(1, "body"), ...body(6, round), ...num(20, 5)]), value(11, "x", 1, 2), value(11, "count", 7, 0), value(12, "y", 1, 3)));
     const { data, dims } = await run(loop, { ...x(1, 1000), count: new ort.Tensor("int64", [4n], []) });
     expect(dims).toEqual([4, 1, 1000]);
-    for (const other of [1, 2, 3]) expect(correlation(data, 0, other * 1000, 1000)).toBeLessThan(0.15);
+    const unlike = (numbers: number[], rounds: number) => {
+      for (let a = 0; a < rounds; a++) for (let b = a + 1; b < rounds; b++) for (let lag = -3; lag <= 3; lag++) expect(correlation(numbers, a * 1000 + 10, b * 1000 + 10 + lag, 980)).toBeLessThan(0.17);
+    };
+    unlike(data, 4);
+
+    // A loop in a loop.
+    const outer = graph(node("Identity", ["on2"], "still2"), node("Loop", ["count", ""], "m", [...text(1, "body"), ...body(6, round), ...num(20, 5)]), value(11, "j", 7, 0), value(11, "on2", 9, 0), value(12, "still2", 9, 0), value(12, "m", 1, 3));
+    const nested = model(graph(node("Loop", ["count", ""], "y", [...text(1, "body"), ...body(6, outer), ...num(20, 5)]), value(11, "x", 1, 2), value(11, "count", 7, 0), value(12, "y", 1, 4)));
+    const both = await run(nested, { ...x(1, 1000), count: new ort.Tensor("int64", [3n], []) });
+    expect(both.dims).toEqual([3, 3, 1, 1000]);
+    unlike(both.data, 9);
   });
 
   it("makes the noise from the seed and the model, not from what ran before", async () => {
@@ -142,6 +169,12 @@ describe("noise of ONNX models", () => {
     expect(new Set(first).size).toBe(10);
     expect(await make(store, "vocoder", 1)).not.toEqual(first);
     expect(await make(store, "acoustic", 2)).not.toEqual(first);
+    // Names a model whose noise stays as it is.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const old = { ...vb, archive: { readBytes: async () => simple([normalLike()], 10) } } as unknown as LoadedVoicebank;
+    await new SessionStore(runtime, old).load(tools, 1);
+    expect(warn.mock.calls.map(String)).toEqual(["a", "v"].map((path) => `${path} may give another sound each time, because of these ONNX nodes: RandomNormalLike`));
+    warn.mockRestore();
     // A longer phrase begins with the same noise, and so does another thread.
     expect((await make(store, "acoustic", 1, 20)).slice(0, 10)).toEqual(first);
     expect(await make(new SessionStore(runtime, vb), "acoustic", 1)).toEqual(first);
@@ -155,6 +188,8 @@ describe("noise of ONNX models", () => {
     untouched([normalLike()], ["RandomNormalLike"], 10);
     untouched([node("RandomNormalLike", ["x"], "y")], ["RandomNormalLike"], 14);
     untouched([node("Multinomial", ["x"], "y")], ["Multinomial"]);
+    untouched([node("Dropout", ["x", "", "training"], "y")], ["Dropout"]);
+    untouched([node("Dropout", ["x"], "y")], []);
     const inner = [...text(1, "body"), ...body(6, graph(normalLike("n"), value(11, "s", 1, 1))), ...num(20, 5)];
     untouched([node("Scan", ["x"], "y", inner)], ["RandomNormalLike"]);
     const inFunction = normalLike();

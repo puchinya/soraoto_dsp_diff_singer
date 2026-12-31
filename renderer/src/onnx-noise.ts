@@ -106,12 +106,15 @@ function constant(output: string, values: BigInt64Array | Int32Array | Float32Ar
   return node("Constant", [], output, [...text(1, "value"), ...message(5, tensor), ...num(20, 4)]);
 }
 
-/** The largest number of 32 bits below another one. */
-function below(value: number): number {
-  const bits = new Int32Array(Float32Array.of(value).buffer);
-  if (value === 0) return -1.401298464324817e-45;
-  bits[0] += value > 0 ? -1 : 1;
-  return new Float32Array(bits.buffer)[0];
+/** The largest number below another one, of 16 or 32 bits. */
+function below(value: number, bits: 16 | 32): number {
+  const [digits, smallest] = bits === 16 ? [10, -14] : [23, -126];
+  if (value === 0) return -(2 ** (smallest - digits));
+  let exponent = Math.max(Math.floor(Math.log2(Math.abs(value))), smallest);
+  // Below a power of two, the numbers lie closer together.
+  if (value === 2 ** exponent && exponent > smallest) exponent--;
+  const step = 2 ** (exponent - digits);
+  return (Math.ceil(value / step) - 1) * step;
 }
 
 interface Place {
@@ -129,7 +132,8 @@ function withoutChance(fields: Field[], { opset, index, rounds }: Place): Parts 
   const texts = (id: number) => fields.filter((f) => f.id === id).map((f) => readText(f.body));
   const [op = ""] = texts(4);
   if (!["", "ai.onnx"].includes(texts(7)[0] ?? "")) return "none";
-  if (op === "Multinomial") return "left";
+  // Dropout is random only in training, which its third input tells.
+  if (op === "Multinomial" || (op === "Dropout" && texts(1)[2])) return "left";
   const random = /^(?:Random(Normal|Uniform)(Like)?|Bernoulli)$/.exec(op);
   if (!random) return "none";
   /** Undefined for Bernoulli, which gives 1 with the chance in its input, and else 0. */
@@ -183,8 +187,11 @@ function withoutChance(fields: Field[], { opset, index, rounds }: Place): Parts 
 
   // A number depends on its row and column, not on the size of the tensor: a longer phrase keeps the noise of its beginning.
   let start = int("node", (index * NODE_STRIDE) % NOISE_LENGTH);
+  let stride = 1;
   rounds.forEach((round, i) => {
-    const far = add(`far${i}`, "Mul", [round, int(`stride${i}`, ROUND_STRIDE + i)]);
+    // Another stride for each loop around the node, so that the rounds of two loops do not meet.
+    stride = (stride * ROUND_STRIDE) % NOISE_LENGTH;
+    const far = add(`far${i}`, "Mul", [round, int(`stride${i}`, stride)]);
     start = add(`start${i}`, "Add", [start, far]);
   });
   const rowPlaces = add("rowPlaces", "Mul", [add("rowNumbers", "Range", [zero, rows, one]), int("rowStride", ROW_STRIDE)]);
@@ -207,8 +214,8 @@ function withoutChance(fields: Field[], { opset, index, rounds }: Place): Parts 
     const even = add("even", "Erf", [add("narrow", "Mul", [normal, float("half", Math.SQRT1_2)])]);
     result = add("scaled", "Mul", [even, float("scale", (high - low) / 2)]);
     result = add("moved", "Add", [result, float("middle", (high + low) / 2)]);
-    // Models compare it with `high`, which it never reaches.
-    result = add("made", "Min", [result, float("largest", below(high))]);
+    // Models compare it with `high`, which it never reaches, also when it is made shorter. An unknown type may have 16 bits.
+    result = add("made", "Min", [result, float("largest", below(high, kind && (type === null || type === 10) ? 16 : 32))]);
     if (!kind) result = add("chosen", "Less", [result, add("chance", "Cast", [input], intAttribute("to", FLOAT))]);
   }
   nodes.push(...(type === null ? node("CastLike", [result, input], output) : node("Cast", [result], output, intAttribute("to", type))));
