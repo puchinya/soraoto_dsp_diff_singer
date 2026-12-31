@@ -50,6 +50,7 @@
 | `parameters` | 合成器が参照するパラメータ ID の一覧（§4 の合成器パラメータ） |
 | `control_hz` | `100` |
 | `timeout_ms` | `120000` |
+| `timeline` | `none`（曲のテンポ、拍子、位置を使わない） |
 | `phonemes` | `true` |
 
 ---
