@@ -1,5 +1,7 @@
 /** The ONNX models of a voicebank on the GPU, and the results that they gave last. */
 import type * as OrtTypes from "onnxruntime-web/webgpu";
+import { NOISE_INPUT, noiseAsInput } from "../onnx-noise.ts";
+import { DeterministicRng, hashSeed } from "../rng.ts";
 import type { RenderTools } from "../types.ts";
 import type { LoadedVoicebank } from "../voicebank.ts";
 import type { WebGpuRuntime } from "../webgpu.ts";
@@ -85,7 +87,7 @@ async function hashFeeds(feeds: Record<string, OrtTypes.Tensor>): Promise<string
 export class SessionStore {
   #runtime: WebGpuRuntime;
   #vb: LoadedVoicebank;
-  #sessions = new Map<string, OrtTypes.InferenceSession>();
+  #sessions = new Map<string, { session: OrtTypes.InferenceSession; noisy: boolean }>();
   #results = new ResultCache();
 
   constructor(runtime: WebGpuRuntime, vb: LoadedVoicebank) {
@@ -94,19 +96,31 @@ export class SessionStore {
   }
 
   async #model(id: string, read: () => Promise<Uint8Array>, seed: number, signal: AbortSignal): Promise<Model> {
-    let session = this.#sessions.get(id);
-    if (!session) {
+    let own = this.#sessions.get(id);
+    if (!own) {
       checkAborted(signal);
       const bytes = await read();
       checkAborted(signal);
-      session = await this.#runtime.createSession(bytes);
-      this.#sessions.set(id, session);
+      const changed = noiseAsInput(bytes);
+      own = { session: await this.#runtime.createSession(changed ?? bytes), noisy: changed !== null };
+      this.#sessions.set(id, own);
     }
-    const model = session;
-    return { inputNames: model.inputNames, run: (feeds) => this.#results.run(`${seed} ${id}`, model, feeds) };
+    const { session, noisy } = own;
+    const { inputNames } = session;
+    // The kept results have the seed in their key, so the noise is only made for a model that runs.
+    const run: Model["run"] = (feeds) => session.run(noisy ? { ...feeds, [NOISE_INPUT]: this.#noise(id, seed, feeds) } : feeds);
+    return { inputNames, run: (feeds) => this.#results.run(`${seed} ${id}`, { inputNames, run }, feeds) };
   }
 
-  /** Reads the models that are not there yet. Another seed gives new results, also of models that make their own noise. */
+  /** A number for each sample of the sound, as no model needs more. It depends only on the seed and the model, so what
+   *  an edit does not change keeps its noise. */
+  #noise(id: string, seed: number, feeds: Record<string, OrtTypes.Tensor>): OrtTypes.Tensor {
+    const frames = Math.max(...Object.values(feeds).map((t) => t.dims[1] ?? 1));
+    const noise = new DeterministicRng(hashSeed(id, seed)).fillNormal(new Float32Array(frames * this.#vb.config.hopSize));
+    return new this.#runtime.ort.Tensor("float32", noise, [noise.length]);
+  }
+
+  /** Reads the models that are not there yet. */
   async load({ signal, progress }: RenderTools, seed: number): Promise<VoicebankSessions> {
     const vb = this.#vb;
     const { config, archive, externalVocoder } = vb;
@@ -134,7 +148,7 @@ export class SessionStore {
   }
 
   async dispose() {
-    await this.#runtime.releaseSessions([...this.#sessions.values()]);
+    await this.#runtime.releaseSessions([...this.#sessions.values()].map((own) => own.session));
     this.#sessions.clear();
   }
 }

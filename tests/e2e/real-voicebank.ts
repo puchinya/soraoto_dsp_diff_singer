@@ -127,6 +127,10 @@ window.runRealVoicebank = async ({ hasVocoder }) => {
         });
         const editMs = performance.now() - t3;
 
+        // 4. The first phrase in a new renderer, which keeps no results: the same request gives the same sound (§31.16)
+        const fresh = await (await create(host)).render(data.req1, { signal: new AbortController().signal, progress: () => {} });
+        const same = fresh.audio[0].length === r1.audio[0].length && fresh.audio[0].every((x, i) => x === r1.audio[0][i]);
+
         const stats = (arr) => {
           let peak = 0, sq = 0, finite = true;
           for (let i = 0; i < arr.length; i++) {
@@ -145,6 +149,7 @@ window.runRealVoicebank = async ({ hasVocoder }) => {
           coldMs,
           warmMs,
           editMs,
+          same,
           cold: { ...stats(r1.audio[0]), lead: r1.lead, phonemes: r1.phonemes },
           warm: { ...stats(r2.audio[0]), lead: r2.lead, phonemes: r2.phonemes },
           pcm: Array.from(r1.audio[0]),
@@ -275,6 +280,7 @@ try {
   phonemesOf(res.cold.phonemes, 8, Math.round(3.0 * 48000) + 30 * 48000, res.cold.lead);
   phonemesOf(res.warm.phonemes, 8, Math.round(3.0 * 48000) + 30 * 48000, res.warm.lead);
 
+  if (!res.same) throw new Error("The same request gave another sound");
   if (!res.cold.finite || !res.warm.finite) throw new Error("Non-finite audio sample produced");
   if (res.cold.rms < 0.005 || res.warm.rms < 0.005) throw new Error("Audio output is nearly silent");
 

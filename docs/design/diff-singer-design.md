@@ -41,7 +41,8 @@ soraoto_dsp_diff_singer/
 │       │   ├── timing.ts       音素の時間割り当て + phoneme_offsets 適用 + phonemes 生成
 │       │   ├── curves.ts       ピッチとパラメータの曲線・音量
 │       │   └── speakers.ts     話者埋め込み
-│       ├── rng.ts              決定的 PRNG・ONNX Random ノードシード固定
+│       ├── onnx-noise.ts       ONNX の乱数ノードを入力に置き換える
+│       ├── rng.ts              決定的 PRNG
 │       └── resample.ts         Windowed-Sinc リサンプラ
 ├── scripts/
 │   └── build.ts                plugin.wasm + renderer/main.js + ort.wasm → dist/diff-singer.soraotoplug
@@ -144,8 +145,10 @@ soraoto_dsp_diff_singer/
      - `vocoder_sr !== request.sample_rate` の場合、Windowed-Sinc（Blackman-Harris 窓）リサンプラで `request.sample_rate` へ変換し（係数は、44.1 → 48 kHz なら 160 通りを最初に計算して使い回す）、`Float32Array` 1 チャンネルと `lead`・`phonemes` を返す。
 
 ### 4.4 拡散ノイズの決定性対策（`rng.ts`）
-- `request` の正規化 JSON と `state.seed` から 32 bit 決定性シード（FNV-1a / SHA-256 先頭 4 バイト）を生成する。
-- ONNX グラフ内に `RandomNormal` / `RandomNormalLike` ノードが存在し `seed` 属性が未設定の場合、推論セッション生成前または外部ノイズ入力として決定性シードを注入する（PoC で実モデル構造を確認して最適方式を確定する）。
+- 種なしの `RandomNormalLike` などは、実行の順序と ONNX Runtime の起動で値が変わる。`seed` 属性を付けても、2 回目の推論では続きの乱数になる。実音源（CHiAKi v1.8.3）では、音高、バリアンス、音響、ボコーダの 4 モデルがこれを使う。
+- `onnx-noise.ts` は、モデルのバイト列の中の乱数ノードを、標準の ONNX の演算に置き換える。1 次元の入力 `soraoto_noise`（標準正規乱数）から、必要な数だけを順に取り、元の形、平均、幅にする。一様乱数は誤差関数で作る。`If` や `Loop` の中のグラフも書き換える。重みはそのまま写す。
+- 乱数は、`state.seed` とモデルのファイル名から種を作り（`rng.ts`）、フレーム数 × `hop_size` 個を渡す。足りなければ先頭から繰り返す。ノードごとに、取り始める位置をずらす。
+- 音響モデルが `noise` を入力に持つ場合も、同じ種から作る。
 
 ---
 
