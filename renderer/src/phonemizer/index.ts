@@ -214,12 +214,10 @@ function phonemizeForLanguage(
     return mapped.length > 0 ? mapped : ["SP"];
   }
 
-  // Like OpenUtau, a lyric that is a phoneme itself counts only when the dictionary does not have it.
-  if (vocab.has(nfc)) return [nfc];
-  if (nfc.includes(" ")) {
-    const parts = nfc.split(/\s+/).filter(Boolean);
-    if (parts.length > 0 && parts.every((p) => vocab.has(p))) return parts;
-  }
+  // Like OpenUtau, a lyric that is phonemes itself, with or without the language prefix, counts only when the dictionary
+  // does not have it.
+  const direct = nfc.split(/\s+/).map((p) => findPhoneme(p, vocab, lang));
+  if (direct.every((p): p is string => p !== null)) return direct;
 
   if (lang === "ja") {
     return phonemizeJapaneseSyllable(nfc, prevVowel, entries, vocab);

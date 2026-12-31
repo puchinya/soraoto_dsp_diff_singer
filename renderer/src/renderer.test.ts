@@ -59,6 +59,7 @@ entries:
     phonemes: [s, a]
 `) as Record<string, unknown>;
     expect(cfg.sample_rate).toBe(44100);
+    expect(parseYaml("- {grapheme: 'it''s, ok', phonemes: [a]}\n- 'Rock''n #1: x'")).toEqual([{ grapheme: "it's, ok", phonemes: ["a"] }, "Rock'n #1: x"]);
     expect(parseYaml("- {grapheme: don't, phonemes: [d, 'n']} # it's a word\n- don't: x")).toEqual([{ grapheme: "don't", phonemes: ["d", "n"] }, { "don't": "x" }]);
     expect(cfg.use_breathiness_embed).toBe(true);
     expect(cfg.speakers).toEqual(["normal", "whisper"]);
@@ -616,6 +617,9 @@ describe("voicebank handling that matches OpenUtau", () => {
       "other.onnx": model,
       "dsvocoder/vocoder.yaml": "model: gone.onnx\nhop_size: 256\n",
     });
+    // Without `model`, the settings belong to the model beside them.
+    const unnamed = await load({ "dsvocoder/vocoder.yaml": "hop_size: 256\nmel_base: e\n", "dsvocoder/vocoder.onnx": model });
+    expect([unnamed.config.vocoderPath, unnamed.config.hopSize, unnamed.config.vocoderMelBase]).toEqual(["dsvocoder/vocoder.onnx", 256, "e"]);
     expect([broken.config.vocoderPath, broken.config.hopSize, broken.config.vocoderMelBase]).toEqual(["other.onnx", 512, "e"]);
     // A vocoder that the user chose comes before both (specification §5).
     const external = makeZip([{ path: "vocoder.yaml", body: "model: x.onnx\nhop_size: 256\n" }, { path: "x.onnx", body: new Uint8Array([7]) }]);
@@ -672,6 +676,30 @@ describe("voicebank handling that matches OpenUtau", () => {
       "dspitch/phonemes.json": '{"SP": 0, "a": 11}',
     });
     expect(Array.from(encodeTokens(["a"], vb, "pitch").tokenIds)).toEqual([10n]);
+    const variance = async (cfg: string) => {
+      const shared = await load({
+        "dspitch/dsconfig.yaml": "phonemes: phonemes.json\nlinguistic: linguistic.onnx\n",
+        "dspitch/linguistic.onnx": model,
+        "dspitch/phonemes.json": '{"SP": 0, "a": 11}',
+        "dsvariance/dsconfig.yaml": `phonemes: phonemes.json\n${cfg}`,
+        "dsvariance/phonemes.json": '{"SP": 0, "a": 12}',
+      });
+      return Number(encodeTokens(["a"], shared, "variance").tokenIds[0]);
+    };
+    // A model that names an encoder keeps its own table, even when it is the file of another model.
+    expect([await variance(""), await variance("linguistic: ../dspitch/linguistic.onnx\n")]).toEqual([11, 12]);
+  });
+
+  it("reads a lyric that is phonemes itself, with or without the language prefix, and never as similar ones", async () => {
+    const vb = await load({
+      "phonemes.txt": "SP\nAP\nja/a\nes/ch\nes/o\nes/l\nes/a\n",
+      "dsdur/dsdict-es.yaml": "entries:\n  - { grapheme: mal, phonemes: [es/zz] }\n",
+    });
+    const lyrics = ["ch", "o l a", "es/ch", "mal"];
+    const notes = lyrics.map((w, i) => note(w, i * 24000, (i + 1) * 24000, { language: "es-ES" }));
+    await preparePhraseLanguages(notes, "auto", vb);
+    const seq = buildPhraseSequence(notes, 48000, 86, vb);
+    expect(seq.notePhonemes.map((n) => n.phonemes)).toEqual([["es/ch"], ["es/o", "es/l", "es/a"], ["es/ch"], ["SP"]]);
   });
 
   it("leaves out dictionary phonemes that are unknown, and looks a lyric up before it reads it as a phoneme", async () => {
@@ -767,11 +795,12 @@ describe("voicebank handling that matches OpenUtau", () => {
 
   it("reports missing phonemes and speaker embeddings instead of using others", async () => {
     const vb = await load({
-      "dsconfig.yaml": "acoustic: acoustic.onnx\nhidden_size: 2\nspeakers: [normal, short]\n",
+      "dsconfig.yaml": "acoustic: acoustic.onnx\nhidden_size: 2\nspeakers: [other, normal, short]\n",
+      "other.emb": emb(5),
       "short.emb": emb(1, 1),
     });
     expect(() => encodeTokens(["zz"], vb, "acoustic")).toThrow(/"zz" is not supported by the acoustic model/);
-    expect(() => speakerEmbeddingLane(vb, "acoustic", null, 0, 1)).toThrow(/"normal".*missing/);
+    expect(() => speakerEmbeddingLane(vb, "acoustic", { speaker: "normal" }, 0, 1)).toThrow(/"normal".*missing/);
     expect(() => speakerEmbeddingLane(vb, "acoustic", { speaker: "short" }, 0, 1)).toThrow(/"short".*too short/);
     const none = await load({});
     expect(() => speakerEmbeddingLane(none, "acoustic", null, 0, 1)).toThrow(/no speakers/);

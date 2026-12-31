@@ -13,12 +13,17 @@ function opensQuote(text: string, i: number): boolean {
   return (text[i] === '"' || text[i] === "'") && (i === 0 || /[\s[{,:]/.test(text[i - 1]));
 }
 
+/** Whether the character after `i` belongs to the quoted text: after a backslash in "...", or the second of '' in '...'. */
+function escapes(text: string, i: number, quote: string): boolean {
+  return quote === '"' ? text[i] === "\\" : text[i] === "'" && text[i + 1] === "'";
+}
+
 function stripComment(line: string): string {
   let quote: string | null = null;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (quote) {
-      if (ch === "\\" && quote === '"') {
+      if (escapes(line, i, quote)) {
         i++;
       } else if (ch === quote) {
         quote = null;
@@ -41,7 +46,7 @@ function splitInline(inner: string): string[] {
     const ch = inner[i];
     if (quote) {
       cur += ch;
-      if (ch === "\\" && quote === '"' && i + 1 < inner.length) cur += inner[++i];
+      if (escapes(inner, i, quote) && i + 1 < inner.length) cur += inner[++i];
       else if (ch === quote) quote = null;
     } else if (opensQuote(inner, i)) {
       quote = ch;
@@ -109,7 +114,7 @@ function findKeyColon(text: string): number {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (quote) {
-      if (ch === "\\" && quote === '"') i++;
+      if (escapes(text, i, quote)) i++;
       else if (ch === quote) quote = null;
     } else if (opensQuote(text, i)) {
       quote = ch;

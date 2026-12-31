@@ -392,15 +392,15 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     resolveRelative(archive, rootDir, asStr(rootCfg.linguistic)) ??
     findFirst(archive, ["dsdur/linguistic.onnx", "files/linguistic-dur.onnx", "linguistic.onnx"]);
 
-  const linguisticPitchPath =
+  const ownLinguisticPitchPath =
     resolveRelative(archive, "dspitch", asStr(pitchCfg.linguistic)) ??
-    findFirst(archive, ["dspitch/linguistic.onnx", "files/linguistic-pitch.onnx"]) ??
-    linguisticDurPath;
+    findFirst(archive, ["dspitch/linguistic.onnx", "files/linguistic-pitch.onnx"]);
+  const linguisticPitchPath = ownLinguisticPitchPath ?? linguisticDurPath;
 
-  const linguisticVariancePath =
+  const ownLinguisticVariancePath =
     resolveRelative(archive, "dsvariance", asStr(varCfg.linguistic)) ??
-    findFirst(archive, ["dsvariance/linguistic.onnx", "files/linguistic-variance.onnx"]) ??
-    linguisticPitchPath;
+    findFirst(archive, ["dsvariance/linguistic.onnx", "files/linguistic-variance.onnx"]);
+  const linguisticVariancePath = ownLinguisticVariancePath ?? linguisticPitchPath;
 
   const durationPath =
     resolveRelative(archive, "dsdur", asStr(durCfg.dur)) ??
@@ -422,7 +422,10 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   const useVocoderYaml = async (path: string) => {
     const vocCfg = asObj(parseYaml(await archive.readText(path)));
     const yamlDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    vocoderPath = resolveRelative(archive, yamlDir, asStr(vocCfg.model) ?? "model.onnx");
+    const named = asStr(vocCfg.model);
+    vocoderPath = named
+      ? resolveRelative(archive, yamlDir, named)
+      : (archive.list().find((e) => e.path.toLowerCase().endsWith(".onnx") && e.path.slice(0, Math.max(0, e.path.lastIndexOf("/"))) === yamlDir)?.path ?? null);
     if (!vocoderPath) return; // the settings belong to the missing model
     sampleRate = asNum(vocCfg.sample_rate, sampleRate);
     hopSize = asNum(vocCfg.hop_size, hopSize);
@@ -530,11 +533,11 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   };
   const acousticVocab = await readVocab(rootDir, rootCfg, null);
   const durVocab = durCfgPath ? await readVocab("dsdur", durCfg, acousticVocab) : acousticVocab;
-  // A model that runs the linguistic encoder of another one needs the IDs of that one.
+  // A model without a linguistic encoder runs the one of the model before it, which needs the IDs of that model.
   const pitchVocab =
-    linguisticPitchPath === linguisticDurPath ? durVocab : pitchCfgPath ? await readVocab("dspitch", pitchCfg, acousticVocab) : acousticVocab;
+    !ownLinguisticPitchPath ? durVocab : pitchCfgPath ? await readVocab("dspitch", pitchCfg, acousticVocab) : acousticVocab;
   const varianceVocab =
-    linguisticVariancePath === linguisticPitchPath ? pitchVocab : varCfgPath ? await readVocab("dsvariance", varCfg, acousticVocab) : acousticVocab;
+    !ownLinguisticVariancePath ? pitchVocab : varCfgPath ? await readVocab("dsvariance", varCfg, acousticVocab) : acousticVocab;
 
   const dictPaths = archive
     .list()
