@@ -214,8 +214,13 @@ function withoutChance(fields: Field[], { opset, index, rounds }: Place): Parts 
     const even = add("even", "Erf", [add("narrow", "Mul", [normal, float("half", Math.SQRT1_2)])]);
     result = add("scaled", "Mul", [even, float("scale", (high - low) / 2)]);
     result = add("moved", "Add", [result, float("middle", (high + low) / 2)]);
-    // Models compare it with `high`, which it never reaches, also when it is made shorter. An unknown type may have 16 bits.
-    result = add("made", "Min", [result, float("largest", below(high, kind && (type === null || type === 10) ? 16 : 32))]);
+    // Models compare it with `high`, which it never reaches, also when it is made shorter.
+    result = add("made", "Min", [result, float("largest", below(high, type === 10 && kind ? 16 : 32))]);
+    if (kind && type === null) {
+      // The type of the input may have 16 bits: only then can a number become `high` in it.
+      const typed = add("typed", "Cast", [add("short", "CastLike", [result, input])], intAttribute("to", FLOAT));
+      result = add("limited", "Where", [add("fits", "Less", [typed, float("high", high)]), typed, float("largest16", below(high, 16))]);
+    }
     if (!kind) result = add("chosen", "Less", [result, add("chance", "Cast", [input], intAttribute("to", FLOAT))]);
   }
   nodes.push(...(type === null ? node("CastLike", [result, input], output) : node("Cast", [result], output, intAttribute("to", type))));

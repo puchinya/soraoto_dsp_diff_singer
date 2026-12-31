@@ -96,6 +96,13 @@ describe("noise of ONNX models", () => {
     }
   });
 
+  it("keeps a narrow range of an input whose type is not written", async () => {
+    const attributes = [float("low", 1000), float("high", 1000.25)];
+    const { data } = await run(simple([node("RandomUniformLike", ["x"], "y", ...attributes)]), x(100, 100));
+    expect(data).toEqual((await run(simple([node("RandomUniformLike", ["x"], "y", FLOAT, ...attributes)]), x(100, 100))).data);
+    expect(stats(data).mean).toBeCloseTo(1000.125, 2);
+  });
+
   it("does not repeat the noise within a tensor, also if a sample needs many numbers", async () => {
     // The vocoder of a real voicebank: 180 frames of 512 samples with 9 harmonics.
     const samples = 180 * 512;
