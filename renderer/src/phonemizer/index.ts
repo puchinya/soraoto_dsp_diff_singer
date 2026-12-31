@@ -102,7 +102,8 @@ export function resolveNoteLanguage(
   if (hasThai) return "th";
 
   const tag = lyric?.language?.trim().toLowerCase().split(/[-_]/)[0] ?? "";
-  if (tag && tag !== "auto" && (vb.dictPathByLang.has(tag) || vb.vocabs.dur.languages.has(tag) || tag === "ja")) {
+  // Every language can use the untagged dictionary, so with one the tag always counts.
+  if (tag && tag !== "auto" && (vb.dictPathByLang.has(tag) || vb.dictPathByLang.has("default") || vb.vocabs.dur.languages.has(tag) || tag === "ja")) {
     // If host defaulted language to "ja" while the user typed an English word present in dsdict-en, prefer "en".
     if (tag === "ja" && /^[a-zA-Z'’-]+$/.test(text) && vb.dictPathByLang.has("en")) {
       const word = text.toLowerCase();
@@ -113,9 +114,14 @@ export function resolveNoteLanguage(
     return tag;
   }
 
-  if (hasCjk) return vb.dictPathByLang.has("zh") ? "zh" : "ja";
+  if (hasCjk && vb.dictPathByLang.has("zh")) return "zh";
   if (/^[a-zA-Z'’-]+$/.test(text) && vb.dictPathByLang.has("en")) return "en";
-  return "ja";
+  // Nothing tells the language: a word that only the untagged dictionary has is read with that one.
+  const has = (lang: string) => {
+    const entries = vb.dictionariesByLang.get(lang)?.entries;
+    return entries?.has(text) || entries?.has(text.toLowerCase());
+  };
+  return has("default") && !has("ja") ? "default" : "ja";
 }
 
 /** Lazily loads all voicebank language dictionaries required by `notes` before synchronous sequence building. */

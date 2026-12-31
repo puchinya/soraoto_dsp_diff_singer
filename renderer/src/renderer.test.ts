@@ -65,6 +65,9 @@ entries:
       a: "x: 1\n- y", b: "p q", c: "one two", d: [1, { k: [2, 3] }], e: "it's long", f: [4], g: "five",
       list: [{ text: "z", color: "red" }, "six seven"], last: 8,
     });
+    expect(parseYaml("subbanks:\n- color:\n  suffix: normal\n- color:\n    x: 1\n  suffix:\n  - 2\n")).toEqual({
+      subbanks: [{ color: null, suffix: "normal" }, { color: { x: 1 }, suffix: [2] }],
+    });
     expect(parseYaml("- {grapheme: 'it''s, ok', phonemes: [a]}\n- 'Rock''n #1: x'")).toEqual([{ grapheme: "it's, ok", phonemes: ["a"] }, "Rock'n #1: x"]);
     expect(parseYaml("- {grapheme: don't, phonemes: [d, 'n']} # it's a word\n- don't: x")).toEqual([{ grapheme: "don't", phonemes: ["d", "n"] }, { "don't": "x" }]);
     expect(cfg.use_breathiness_embed).toBe(true);
@@ -685,6 +688,25 @@ describe("voicebank handling that matches OpenUtau", () => {
     const [word, common] = buildPhraseSequence(notes, 48000, 86, vb).notePhonemes;
     expect(word.phonemes).toEqual(["r"]);
     expect(common.phonemes).not.toContain("q");
+  });
+
+  it("reads a tagged lyric with the untagged dictionary when its language has none", async () => {
+    const entry = (word: string, ph: string) => `entries:\n  - { grapheme: ${word}, phonemes: [${ph}] }\n`;
+    const files = {
+      "phonemes.txt": "SP\nAP\na\nk\nr\n",
+      "dsdur/dsdict.yaml": `${entry("你", "k")}  - { grapheme: ni, phonemes: [r] }\n`,
+      "dsdur/dsdict-ja.yaml": entry("か", "a"),
+    };
+    const sing = async (extra: Record<string, string>, ...notes: RenderNote[]) => {
+      const vb = await load({ ...files, ...extra });
+      await preparePhraseLanguages(notes, "auto", vb);
+      return buildPhraseSequence(notes, 48000, 86, vb).notePhonemes.map((n) => n.phonemes);
+    };
+    const tagged = [note("你", 0, 24000, { language: "zh-CN" }), note("ni", 24000, 48000, { language: "zh" })];
+    expect(await sing({}, ...tagged)).toEqual([["k"], ["r"]]);
+    expect(await sing({ "dsdur/dsdict-en.yaml": entry("ni", "a") }, ...tagged)).toEqual([["k"], ["r"]]);
+    // Without a tag, a word that only this dictionary has is found too.
+    expect(await sing({}, note("你", 0, 24000, { language: "" }), note("か", 24000, 48000))).toEqual([["k"], ["a"]]);
   });
 
   it("uses the IDs of the model whose encoder runs", async () => {

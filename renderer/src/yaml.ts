@@ -196,6 +196,7 @@ export function parseYaml(source: string, asText = false): YamlValue {
       const arr: YamlValue[] = [];
       while (idx < lines.length && lines[idx].indent === baseIndent && (lines[idx].text === "-" || lines[idx].text.startsWith("- "))) {
         const rest = lines[idx].text.slice(1).trim();
+        const keyIndent = baseIndent + lines[idx].text.length - rest.length;
         idx++;
         if (!rest) {
           arr.push(idx < lines.length && lines[idx].indent > baseIndent ? parseBlock(baseIndent + 1) : null);
@@ -206,7 +207,10 @@ export function parseYaml(source: string, asText = false): YamlValue {
             const obj: Record<string, YamlValue> = {};
             const k = String(parseScalar(rest.slice(0, colon), asText));
             const vRaw = rest.slice(colon + 1).trim();
-            obj[k] = vRaw ? parseScalar(vRaw, asText) : idx < lines.length && lines[idx].indent > baseIndent ? parseBlock(baseIndent + 1) : null;
+            // Without a value of its own, the key takes the lines below it, but not the next keys of the item.
+            const next = lines[idx];
+            const nested = next && (next.indent > keyIndent || (next.indent === keyIndent && /^-(?:\s|$)/.test(next.text)));
+            obj[k] = vRaw ? parseScalar(vRaw, asText) : nested ? parseBlock(keyIndent) : null;
             if (idx < lines.length && lines[idx].indent > baseIndent) {
               const extra = parseBlock(baseIndent + 1);
               if (extra && typeof extra === "object" && !Array.isArray(extra)) Object.assign(obj, extra);
