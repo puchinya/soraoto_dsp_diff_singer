@@ -97,7 +97,6 @@ const PHONEME_FALLBACKS: Record<string, string[]> = {
   ts: ["t"],
   f: ["h"],
   v: ["b"],
-  cl: ["SP"],
   AP: ["SP"],
   N: ["n", "u"],
 };
@@ -119,17 +118,16 @@ function cleanLyric(raw: string): string {
     .trim();
 }
 
+/** The phoneme as the voicebank writes it: bare, or with the prefix of a multilingual one. */
+export function findPhoneme(ph: string, vocab: ReadonlyMap<string, number>, lang = "ja"): string | null {
+  return [ph, `${lang}/${ph}`, ...(lang === "ja" ? [`jp/${ph}`] : [])].find((name) => vocab.has(name)) ?? null;
+}
+
+/** Like findPhoneme, but falls back to a similar phoneme. Only for the built-in kana and romaji tables. */
 export function mapPhonemeToVocab(ph: string, vocab: ReadonlyMap<string, number>): string | null {
-  if (vocab.has(ph)) return ph;
-  // Some multilingual voicebanks prefix phonemes with `ja/` or `jp/`.
-  for (const prefix of ["ja/", "jp/"]) {
-    if (vocab.has(prefix + ph)) return prefix + ph;
-  }
-  for (const alt of PHONEME_FALLBACKS[ph] ?? []) {
-    if (vocab.has(alt)) return alt;
-    for (const prefix of ["ja/", "jp/"]) {
-      if (vocab.has(prefix + alt)) return prefix + alt;
-    }
+  for (const name of [ph, ...(PHONEME_FALLBACKS[ph] ?? [])]) {
+    const found = findPhoneme(name, vocab);
+    if (found) return found;
   }
   return null;
 }
@@ -142,7 +140,7 @@ export function phonemizeJapaneseSyllable(
 ): string[] {
   const cleaned = cleanLyric(rawText);
   if (!cleaned || cleaned === "-" || cleaned === "ー" || cleaned === "_") {
-    return [mapPhonemeToVocab(prevVowel, vocab) ?? mapPhonemeToVocab("a", vocab) ?? "a"];
+    return [mapPhonemeToVocab(prevVowel, vocab) ?? mapPhonemeToVocab("a", vocab) ?? "SP"];
   }
   if (cleaned === "br" || cleaned === "breath" || cleaned === "AP") {
     const ap = mapPhonemeToVocab("AP", vocab) ?? mapPhonemeToVocab("SP", vocab);
@@ -151,16 +149,17 @@ export function phonemizeJapaneseSyllable(
 
   // 1. Direct dictionary lookup (both original NFC and hiragana-normalized)
   const dictHit = dictionary.get(rawText.normalize("NFC")) ?? dictionary.get(cleaned) ?? dictionary.get(cleaned.toLowerCase());
-  if (dictHit && dictHit.length > 0) {
-    const mapped = dictHit.map((p) => mapPhonemeToVocab(p, vocab)).filter((p): p is string => p !== null);
-    if (mapped.length > 0) return mapped;
+  if (dictHit) {
+    const mapped = dictHit.map((p) => findPhoneme(p, vocab)).filter((p): p is string => p !== null);
+    return mapped.length > 0 ? mapped : ["SP"];
   }
 
   // 2. Direct kana table lookup
   const kanaHit = KANA_TABLE[cleaned];
   if (kanaHit) {
     const mapped = kanaHit.map((p) => mapPhonemeToVocab(p, vocab)).filter((p): p is string => p !== null);
-    if (mapped.length > 0) return mapped;
+    // A known kana whose phonemes the voicebank lacks, such as っ without "cl", is silent.
+    return mapped.length > 0 ? mapped : ["SP"];
   }
 
   // 3. Direct romaji table lookup
@@ -174,6 +173,7 @@ export function phonemizeJapaneseSyllable(
   const out: string[] = [];
   let i = 0;
   let lastVowel = prevVowel;
+  let known = false;
   while (i < cleaned.length) {
     if (cleaned[i] === "ー") {
       out.push(lastVowel);
@@ -182,21 +182,21 @@ export function phonemizeJapaneseSyllable(
     }
     const two = cleaned.slice(i, i + 2);
     const one = cleaned[i];
-    const hit = dictionary.get(two) ?? KANA_TABLE[two] ?? dictionary.get(one) ?? KANA_TABLE[one];
-    if (hit) {
-      for (const p of hit) {
-        const m = mapPhonemeToVocab(p, vocab);
-        if (m) {
-          out.push(m);
-          if (["a", "i", "u", "e", "o", "N"].includes(p)) lastVowel = m;
-        }
-      }
-      i += dictionary.has(two) || KANA_TABLE[two] ? 2 : 1;
-    } else {
-      i++;
+    const length = dictionary.has(two) || KANA_TABLE[two] ? two.length : 1;
+    const piece = length === 1 ? one : two;
+    const entry = dictionary.get(piece);
+    for (const p of entry ?? KANA_TABLE[piece] ?? []) {
+      known = true;
+      // Similar phonemes stand in only for those of the built-in table.
+      const m = entry ? findPhoneme(p, vocab) : mapPhonemeToVocab(p, vocab);
+      if (!m) continue;
+      out.push(m);
+      if (/(?:^|\/)[aiueoN]$/.test(p)) lastVowel = m;
     }
+    i += length;
   }
 
   if (out.length > 0) return out;
-  return [mapPhonemeToVocab("a", vocab) ?? "a"];
+  if (known) return ["SP"];
+  return [mapPhonemeToVocab("a", vocab) ?? "SP"];
 }

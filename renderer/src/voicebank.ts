@@ -24,9 +24,6 @@ export interface VoicebankConfig {
   pitchPath: string | null;
   variancePath: string | null;
   vocoderPath: string | null;
-  phonemesPath: string | null;
-  variancePhonemesPath: string | null;
-  languagesPath: string | null;
   dictPaths: string[];
   speakers: string[];
   useLangId: boolean;
@@ -45,32 +42,49 @@ export interface VoicebankConfig {
   frameLengthMs: number;
 }
 
-export interface ModuleEmbeddings {
-  acoustic: Map<string, Float32Array>;
-  dur: Map<string, Float32Array>;
-  pitch: Map<string, Float32Array>;
-  variance: Map<string, Float32Array>;
+/** Models of a voicebank that have their own dsconfig.yaml, phoneme table, and speaker list. */
+export type ModuleName = "acoustic" | "dur" | "pitch" | "variance";
+
+/** Phoneme and language IDs one model was trained with. */
+export interface ModuleVocab {
+  phonemeToId: Map<string, number>;
+  languages: Map<string, number>;
+  /** Archive path of the phoneme table, for error messages. */
+  phonemesPath: string;
+}
+
+/** `speakers` of one dsconfig.yaml with the embedding of each, or null where the .emb file is missing or too short. */
+export interface ModuleSpeakers {
+  names: string[];
+  embeddings: (Float32Array | null)[];
+}
+
+/** One subbank of character.yaml: the voice color and the speaker suffix it selects. */
+export interface Subbank {
+  color: string;
+  suffix: string;
+}
+
+export type SymbolKind = "vowel" | "glide" | "other";
+
+/** One dsdict-*.yaml or dictionary-*.txt. */
+export interface PhonemeDictionary {
+  entries: Map<string, string[]>;
+  symbols: Map<string, SymbolKind>;
 }
 
 export interface LoadedVoicebank {
   archive: ZipArchive;
   config: VoicebankConfig;
-  phonemeToId: Map<string, number>;
-  idToPhoneme: string[];
-  variancePhonemeToId: Map<string, number>;
-  languages: Map<string, number>;
-  /** Language-keyed dictionaries loaded so far (e.g. "ja", "en", "default"). */
-  dictionariesByLang: Map<string, Map<string, string[]>>;
-  /** Dictionary archive paths indexed by language tag for lazy on-demand loading. */
-  dictPathsByLang: Map<string, string[]>;
-  /** Loads and caches all dictionaries + symbol types for `lang` on demand. */
-  ensureLanguageLoaded(lang: string): Promise<Map<string, string[]>>;
-  /** Default/Japanese-preferred flat dictionary for convenience. */
-  dictionary: Map<string, string[]>;
-  vowels: Set<string>;
-  glides: Set<string>;
-  speakerEmbeddings: Map<string, Float32Array>;
-  moduleEmbeddings: ModuleEmbeddings;
+  vocabs: Record<ModuleName, ModuleVocab>;
+  speakers: Record<ModuleName, ModuleSpeakers | null>;
+  subbanks: Subbank[];
+  /** Dictionaries loaded so far by language tag, plus "default" for the untagged one. */
+  dictionariesByLang: Map<string, PhonemeDictionary>;
+  /** The dictionary that belongs to each language. Languages without their own use the untagged one. */
+  dictPathByLang: Map<string, string>;
+  /** Loads and caches the one dictionary that `lang` uses. */
+  ensureLanguageLoaded(lang: string): Promise<PhonemeDictionary>;
   externalVocoder: { bytes: Uint8Array; sampleRate: number; hopSize: number; numMelBins: number } | null;
 }
 
@@ -121,81 +135,74 @@ function findFirst(archive: ZipArchive, candidates: string[]): string | null {
   return null;
 }
 
-export async function parsePhonemeTable(
-  archive: ZipArchive,
-  preferredPath: string | null,
-): Promise<{
-  phonemeToId: Map<string, number>;
-  idToPhoneme: string[];
-}> {
-  const path =
-    (preferredPath && archive.find(preferredPath)?.path) ??
-    findFirst(archive, [
-      "phonemes.json",
-      "files/phonemes.json",
-      "phonemes.txt",
-      "dsdur/phonemes.txt",
-      "dsdur/phonemes.json",
-      "dsmain/phonemes.txt",
-    ]);
-
+/** Phoneme IDs as OpenUtau DiffSingerUtils.LoadPhonemes reads them: the line number in a text table, also after empty lines. */
+export function parsePhonemeTable(path: string, text: string): Map<string, number> {
   const phonemeToId = new Map<string, number>();
-  const idToPhoneme: string[] = [];
-
-  if (!path) {
-    for (const ph of ["SP", "AP", "a", "i", "u", "e", "o"]) {
-      phonemeToId.set(ph, idToPhoneme.length);
-      idToPhoneme.push(ph);
-    }
-    return { phonemeToId, idToPhoneme };
-  }
-
-  const text = await archive.readText(path);
   if (path.toLowerCase().endsWith(".json")) {
     const parsed = JSON.parse(text) as Record<string, number> | string[];
-    if (Array.isArray(parsed)) {
-      parsed.forEach((ph, i) => {
-        phonemeToId.set(ph, i);
-        idToPhoneme[i] = ph;
-      });
-    } else {
-      for (const [ph, id] of Object.entries(parsed)) {
-        phonemeToId.set(ph, Number(id));
-        if (idToPhoneme[Number(id)] === undefined) idToPhoneme[Number(id)] = ph;
-      }
-    }
+    if (Array.isArray(parsed)) parsed.forEach((ph, i) => phonemeToId.set(ph, i));
+    else for (const [ph, id] of Object.entries(parsed)) phonemeToId.set(ph, Number(id));
   } else {
-    for (const line of text.split(/\r?\n/)) {
+    text.split(/\r\n|\n|\r/).forEach((line, i) => {
       const ph = line.trim();
-      if (!ph) continue;
-      if (!phonemeToId.has(ph)) {
-        phonemeToId.set(ph, idToPhoneme.length);
-        idToPhoneme.push(ph);
-      }
-    }
+      if (ph) phonemeToId.set(ph, i);
+    });
   }
-  return { phonemeToId, idToPhoneme };
+  return phonemeToId;
+}
+
+/** Token and language IDs for one model. Like OpenUtau, a phoneme without a language prefix has language 0,
+ *  and a phoneme the model does not know is an error instead of silence. */
+export function encodeTokens(
+  tokens: string[],
+  vb: LoadedVoicebank,
+  module: ModuleName,
+): { tokenIds: BigInt64Array; languageIds: BigInt64Array } {
+  const { phonemeToId, languages, phonemesPath } = vb.vocabs[module];
+  const tokenIds = new BigInt64Array(tokens.length);
+  const languageIds = new BigInt64Array(tokens.length);
+  tokens.forEach((token, i) => {
+    const id = phonemeToId.get(token);
+    if (id === undefined) {
+      throw new Error(`Phoneme "${token}" is not supported by the ${module} model. Check ${phonemesPath} in the voicebank.`);
+    }
+    tokenIds[i] = BigInt(id);
+    const slash = token.indexOf("/");
+    languageIds[i] = BigInt(slash > 0 ? (languages.get(token.slice(0, slash).toLowerCase()) ?? 0) : 0);
+  });
+  return { tokenIds, languageIds };
+}
+
+const DEFAULT_VOWELS = new Set(["a", "i", "u", "e", "o", "N", "A", "I", "U", "E", "O"]);
+const DEFAULT_GLIDES = new Set(["y", "w", "j"]);
+
+/** Kind of a phoneme by the dictionary's `symbols`. Only phonemes that it does not declare use the built-in Japanese kinds. */
+export function symbolKind(dictionary: PhonemeDictionary | undefined, phoneme: string): SymbolKind {
+  const bare = phoneme.slice(phoneme.indexOf("/") + 1);
+  // OpenUtau always adds SP and AP as vowels.
+  if (bare === "SP" || bare === "AP") return "vowel";
+  const declared = dictionary?.symbols.get(phoneme) ?? dictionary?.symbols.get(bare);
+  if (declared) return declared;
+  return DEFAULT_VOWELS.has(bare) ? "vowel" : DEFAULT_GLIDES.has(bare) ? "glide" : "other";
 }
 
 async function parseSingleDictionary(
   archive: ZipArchive,
   path: string,
-  target: Map<string, string[]>,
-  vowels: Set<string>,
-  glides: Set<string>,
-): Promise<void> {
-  if (!archive.has(path)) return;
+): Promise<PhonemeDictionary> {
+  const target = new Map<string, string[]>();
+  const kinds = new Map<string, SymbolKind>();
   const text = await archive.readText(path);
   if (path.toLowerCase().endsWith(".yaml") || path.toLowerCase().endsWith(".yml")) {
-    const parsed = asObj(parseYaml(text));
+    const parsed = asObj(parseYaml(text, true)); // names such as 9 stay text
     const symbols = parsed.symbols;
     if (Array.isArray(symbols)) {
       for (const item of symbols) {
         const obj = asObj(item);
         const sym = asStr(obj.symbol);
         const type = asStr(obj.type);
-        if (sym && (type === "vowel" || type === "liquid")) vowels.add(sym);
-        else if (sym && (type === "glide" || type === "semivowel")) glides.add(sym);
+        // OpenUtau G2pDictionary.AddSymbol: semivowels and liquids are glides.
+        if (sym) kinds.set(sym, type === "vowel" ? "vowel" : type === "semivowel" || type === "liquid" ? "glide" : "other");
       }
     }
     const entries = parsed.entries;
@@ -204,11 +211,9 @@ async function parseSingleDictionary(
         const obj = asObj(item);
         const grapheme = asStr(obj.grapheme);
         const ph = obj.phonemes;
-        if (grapheme && Array.isArray(ph)) {
-          target.set(grapheme, ph.map(String).filter(Boolean));
-        } else if (grapheme && typeof ph === "string") {
-          target.set(grapheme, ph.trim().split(/\s+/).filter(Boolean));
-        }
+        const listed = Array.isArray(ph) ? ph.map(String) : typeof ph === "string" ? ph.trim().split(/\s+/) : null;
+        // OpenUtau G2pDictionary leaves out phonemes that `symbols` does not declare.
+        if (grapheme && listed) target.set(grapheme, listed.filter((p) => p && (kinds.size === 0 || kinds.has(p))));
       }
     }
   } else {
@@ -223,24 +228,90 @@ async function parseSingleDictionary(
       }
     }
   }
+  return { entries: target, symbols: kinds };
 }
 
+const DICTIONARY_FILE = /(?:^|\/)(?:dsdict(?:-([^/]+))?\.ya?ml|dictionary(?:-([^/]+))?\.txt)$/i;
+
+/** Dictionaries that OpenUtau names by more than the language. */
+const DICTIONARY_LANGUAGES: Record<string, string> = { "zh-yue": "yue", "fr-millefeuille": "fr", "de-marzipan": "de" };
+
+/** What the name of a dictionary says after "-", as a language tag, or "default" for dsdict.yaml and dictionary.txt.
+ *  Other names, such as dsdict-en-tgm.yaml, stay whole and match no language. */
 function langTagFromDictPath(path: string): string {
-  const base = path.split("/").at(-1)!.toLowerCase();
-  const m = /(?:dsdict|dictionary)-([a-z]{2,3})(?:[-.]|$)/.exec(base);
-  return m ? m[1] : "default";
+  const m = DICTIONARY_FILE.exec(path.toLowerCase());
+  const tag = m?.[1] ?? m?.[2] ?? "default";
+  return DICTIONARY_LANGUAGES[tag] ?? tag;
 }
 
-async function readEmbedding(archive: ZipArchive, path: string): Promise<Float32Array | null> {
-  const raw = await archive.readBytes(path);
-  if (raw.byteLength < 4 || raw.byteLength % 4 !== 0) return null;
-  const copy = new Uint8Array(raw.byteLength);
-  copy.set(raw);
-  return new Float32Array(copy.buffer);
+/** The one dictionary for `lang`, as OpenUtau DiffSingerBasePhonemizer.LoadG2p chooses it: dsdict-<lang>.yaml, or else
+ *  dsdict.yaml, both in dsdur/. Voicebanks without them there may have them elsewhere or as dictionary*.txt. */
+function chooseDictionary(paths: string[], lang: string): string | null {
+  const yaml = paths.filter((p) => !p.toLowerCase().endsWith(".txt"));
+  const inDur = (p: string) => p.toLowerCase().startsWith("dsdur/");
+  const ofOther = (p: string) => /^ds(?:pitch|variance)\//i.test(p);
+  const pools = [
+    yaml.filter(inDur),
+    yaml.filter((p) => !inDur(p) && !ofOther(p)),
+    paths.filter((p) => p.toLowerCase().endsWith(".txt")),
+    yaml.filter(ofOther),
+  ];
+  for (const pool of pools) {
+    for (const tag of [lang, "default"]) {
+      // The shortest name is the plain one, as dsdict-fr.yaml before dsdict-fr-millefeuille.yaml.
+      const [hit] = pool.filter((p) => langTagFromDictPath(p) === tag).sort((a, b) => a.length - b.length || a.localeCompare(b));
+      if (hit) return hit;
+    }
+  }
+  return null;
 }
 
-function speakerKeyFromPath(raw: string): string {
-  return raw.replaceAll("\\", "/").split("/").at(-1)!.replace(/\.emb$/i, "").trim();
+async function loadSpeakers(archive: ZipArchive, cfgPath: string, cfg: Record<string, YamlValue>): Promise<ModuleSpeakers | null> {
+  // Names such as 01 or 1.10 stay text.
+  const { speakers } = asObj(parseYaml(await archive.readText(cfgPath), true));
+  if (!Array.isArray(speakers)) return null;
+  const dir = cfgPath.includes("/") ? cfgPath.slice(0, cfgPath.lastIndexOf("/")) : "";
+  const names = speakers.filter((s) => typeof s === "string").map((s) => s.trim().replace(/\.emb$/i, ""));
+  const size = asNum(cfg.hidden_size, 256);
+  const embeddings = await Promise.all(
+    names.map(async (name) => {
+      const path = normalizePosix(`${dir}/${name}.emb`);
+      if (!archive.has(path)) return null;
+      const raw = await archive.readBytes(path);
+      return raw.byteLength < size * 4 ? null : new Float32Array(raw.slice(0, size * 4).buffer);
+    }),
+  );
+  return { names, embeddings };
+}
+
+function parseSubbanks(value: YamlValue | undefined): Subbank[] {
+  if (!Array.isArray(value)) return [];
+  const text = (v: YamlValue | undefined) => (typeof v === "string" ? v : "");
+  return value.map((item) => {
+    const { color, suffix } = asObj(item);
+    return { color: text(color), suffix: text(suffix) };
+  });
+}
+
+/** Speaker suffix while no speaker is chosen. OpenUtau has two rules. The duration model uses the first subbank
+ *  (DiffSingerBasePhonemizer.GetSpeakerAtIndex without a voice color). The other models use the first subbank of the first
+ *  color in sorted order, where no color comes first (PhraseSource, with the voice color expression at 0). */
+export function defaultSpeaker(subbanks: Subbank[], module: ModuleName): string {
+  if (module === "dur") return subbanks[0]?.suffix ?? "";
+  const [color] = subbanks.map((b) => b.color).sort((a, b) => a.localeCompare(b, "en"));
+  return subbanks.find((b) => b.color === color)?.suffix ?? "";
+}
+
+/** Index of a speaker by its whole name or the last parts of its path, or -1
+ *  (OpenUtau DiffSingerSpeakerEmbedManager.getSpeakerIndexBySuffix). */
+export function speakerIndex(names: string[], suffix: string): number {
+  const exact = names.indexOf(suffix);
+  if (exact >= 0) return exact;
+  const end = suffix.split(/[\\/]/);
+  return names.findIndex((n) => {
+    const parts = n.split(/[\\/]/).slice(-end.length);
+    return parts.length === end.length && parts.every((p, i) => p === end[i]);
+  });
 }
 
 export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | null): Promise<LoadedVoicebank> {
@@ -262,10 +333,12 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
 
   // Character name
   let name = "DiffSinger";
+  let subbanks: Subbank[] = [];
   const charYamlPath = findFirst(archive, ["character.yaml"]);
   if (charYamlPath) {
-    const charYaml = asObj(parseYaml(await archive.readText(charYamlPath)));
+    const charYaml = asObj(parseYaml(await archive.readText(charYamlPath), true));
     name = asStr(charYaml.name) ?? name;
+    subbanks = parseSubbanks(charYaml.subbanks);
   } else {
     const charTxtPath = findFirst(archive, ["character.txt"]);
     if (charTxtPath) {
@@ -294,11 +367,9 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     : rawMaxDepth > 1.0
       ? rawMaxDepth / 1000.0
       : rawMaxDepth;
-  const parseMelBase = (v: YamlValue | undefined, fallback: "e" | "10"): "e" | "10" => {
-    const s = asStr(v) ?? (typeof v === "number" ? String(v) : null);
-    return s === "10" ? "10" : s === "e" ? "e" : fallback;
-  };
-  const acousticMelBase = parseMelBase(rootCfg.mel_base, "e");
+  // Both dsconfig.yaml and vocoder.yaml mean 10 when they do not say it.
+  const parseMelBase = (v: YamlValue | undefined): "e" | "10" => (v === "e" ? "e" : "10");
+  const acousticMelBase = parseMelBase(rootCfg.mel_base);
   let vocoderMelBase: "e" | "10" = acousticMelBase;
   let vocoderPitchControllable = false;
   const augArgs = asObj(rootCfg.augmentation_args);
@@ -321,15 +392,15 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     resolveRelative(archive, rootDir, asStr(rootCfg.linguistic)) ??
     findFirst(archive, ["dsdur/linguistic.onnx", "files/linguistic-dur.onnx", "linguistic.onnx"]);
 
-  const linguisticPitchPath =
+  const ownLinguisticPitchPath =
     resolveRelative(archive, "dspitch", asStr(pitchCfg.linguistic)) ??
-    findFirst(archive, ["dspitch/linguistic.onnx", "files/linguistic-pitch.onnx"]) ??
-    linguisticDurPath;
+    findFirst(archive, ["dspitch/linguistic.onnx", "files/linguistic-pitch.onnx"]);
+  const linguisticPitchPath = ownLinguisticPitchPath ?? linguisticDurPath;
 
-  const linguisticVariancePath =
+  const ownLinguisticVariancePath =
     resolveRelative(archive, "dsvariance", asStr(varCfg.linguistic)) ??
-    findFirst(archive, ["dsvariance/linguistic.onnx", "files/linguistic-variance.onnx"]) ??
-    linguisticPitchPath;
+    findFirst(archive, ["dsvariance/linguistic.onnx", "files/linguistic-variance.onnx"]);
+  const linguisticVariancePath = ownLinguisticVariancePath ?? linguisticPitchPath;
 
   const durationPath =
     resolveRelative(archive, "dsdur", asStr(durCfg.dur)) ??
@@ -348,45 +419,40 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
 
   // Bundled vocoder detection
   let vocoderPath: string | null = null;
+  const firstOnnxIn = (dir: string) =>
+    archive.list().find((e) => e.path.startsWith(`${dir}/`) && e.path.toLowerCase().endsWith(".onnx"))?.path ?? null;
+  const useVocoderYaml = async (path: string) => {
+    const vocCfg = asObj(parseYaml(await archive.readText(path)));
+    const yamlDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    vocoderPath =
+      resolveRelative(archive, yamlDir, asStr(vocCfg.model)) ??
+      findFirst(archive, ["model.onnx", "vocoder.onnx"].map((f) => normalizePosix(`${yamlDir}/${f}`)).filter((p) => p !== acousticPath)) ??
+      // Any model will do in a folder of its own, but not beside the other models of the voicebank.
+      (yamlDir && yamlDir !== rootDir ? firstOnnxIn(yamlDir) : null);
+    if (!vocoderPath) return; // the settings belong to the missing model
+    sampleRate = asNum(vocCfg.sample_rate, sampleRate);
+    hopSize = asNum(vocCfg.hop_size, hopSize);
+    numMelBins = asNum(vocCfg.num_mel_bins, numMelBins);
+    vocoderMelBase = parseMelBase(vocCfg.mel_base);
+    vocoderPitchControllable = asBool(vocCfg.pitch_controllable);
+  };
+  // OpenUtau DiffSingerSinger.getVocoder: dsvocoder/ of the voicebank comes before the one that dsconfig.yaml names.
+  const bundledYaml = findFirst(archive, [normalizePosix(`${rootDir}/dsvocoder/vocoder.yaml`), "dsvocoder/vocoder.yaml"]);
+  if (bundledYaml) await useVocoderYaml(bundledYaml);
   const rawVoc = asStr(rootCfg.vocoder);
-  if (rawVoc) {
-    const vocDir = rawVoc.toLowerCase().endsWith(".yaml")
-      ? rawVoc.slice(0, rawVoc.lastIndexOf("/"))
-      : rawVoc.toLowerCase().endsWith(".onnx")
-        ? ""
-        : rawVoc;
+  if (!vocoderPath && rawVoc) {
+    const isYaml = rawVoc.toLowerCase().endsWith(".yaml");
     if (rawVoc.toLowerCase().endsWith(".onnx")) {
       vocoderPath = resolveRelative(archive, rootDir, rawVoc);
     } else {
-      const vocYamlPath = resolveRelative(archive, rootDir, vocDir ? `${vocDir}/vocoder.yaml` : rawVoc);
-      if (vocYamlPath) {
-        const vocCfg = asObj(parseYaml(await archive.readText(vocYamlPath)));
-        sampleRate = asNum(vocCfg.sample_rate, sampleRate);
-        hopSize = asNum(vocCfg.hop_size, hopSize);
-        numMelBins = asNum(vocCfg.num_mel_bins, numMelBins);
-        vocoderMelBase = parseMelBase(vocCfg.mel_base, vocoderMelBase);
-        vocoderPitchControllable = asBool(vocCfg.pitch_controllable, vocoderPitchControllable);
-        const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
-        vocoderPath = resolveRelative(archive, yamlDir, asStr(vocCfg.model));
-      }
-      if (!vocoderPath && vocDir) {
-        const prefix = normalizePosix(rootDir ? `${rootDir}/${vocDir}` : vocDir) + "/";
-        vocoderPath = archive.list().find((e) => e.path.startsWith(prefix) && e.path.toLowerCase().endsWith(".onnx"))?.path ?? null;
-      }
+      const vocYamlPath = resolveRelative(archive, rootDir, isYaml ? rawVoc : `${rawVoc}/vocoder.yaml`);
+      if (vocYamlPath) await useVocoderYaml(vocYamlPath);
+      else if (!isYaml) vocoderPath = firstOnnxIn(normalizePosix(`${rootDir}/${rawVoc}`));
     }
   }
   if (!vocoderPath) {
-    const vocYamlPath = findFirst(archive, ["dsvocoder/vocoder.yaml", "vocoder.yaml"]);
-    if (vocYamlPath) {
-      const vocCfg = asObj(parseYaml(await archive.readText(vocYamlPath)));
-      sampleRate = asNum(vocCfg.sample_rate, sampleRate);
-      hopSize = asNum(vocCfg.hop_size, hopSize);
-      numMelBins = asNum(vocCfg.num_mel_bins, numMelBins);
-      vocoderMelBase = parseMelBase(vocCfg.mel_base, vocoderMelBase);
-      vocoderPitchControllable = asBool(vocCfg.pitch_controllable, vocoderPitchControllable);
-      const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
-      vocoderPath = resolveRelative(archive, yamlDir, asStr(vocCfg.model));
-    }
+    const vocYamlPath = findFirst(archive, ["vocoder.yaml"]);
+    if (vocYamlPath) await useVocoderYaml(vocYamlPath);
     vocoderPath ??= findFirst(archive, ["dsvocoder/vocoder.onnx", "dsvocoder/model.onnx", "vocoder.onnx"]);
   }
 
@@ -409,10 +475,10 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
         extSr = asNum(vocCfg.sample_rate, extSr);
         extHop = asNum(vocCfg.hop_size, extHop);
         extMel = asNum(vocCfg.num_mel_bins, extMel);
-        extMelBase = parseMelBase(vocCfg.mel_base, extMelBase);
+        extMelBase = parseMelBase(vocCfg.mel_base);
         extPitchCtrl = asBool(vocCfg.pitch_controllable, extPitchCtrl);
         const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
-        extModelPath = resolveRelative(vocZip, yamlDir, asStr(vocCfg.model));
+        extModelPath = resolveRelative(vocZip, yamlDir, asStr(vocCfg.model) ?? "model.onnx");
       }
       extModelPath ??= vocZip.list().find((e) => e.path.toLowerCase().endsWith(".onnx"))?.path ?? null;
       if (!extModelPath) {
@@ -443,102 +509,73 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     throw new Error("No vocoder found: this voicebank does not bundle a vocoder. Add one to the Vocoders slot.");
   }
 
-  const phonemesPath = resolveRelative(archive, rootDir, asStr(rootCfg.phonemes));
-  const variancePhonemesPath =
-    resolveRelative(archive, "dsdur", asStr(durCfg.phonemes)) ??
-    resolveRelative(archive, "dspitch", asStr(pitchCfg.phonemes)) ??
-    resolveRelative(archive, "dsvariance", asStr(varCfg.phonemes)) ??
-    phonemesPath;
+  // Phoneme and language IDs. Each model has its own table next to its dsconfig.yaml. Voicebanks in one folder share the acoustic one.
+  const readVocab = async (dir: string, cfg: Record<string, YamlValue>, shared: ModuleVocab | null): Promise<ModuleVocab> => {
+    const own = (file: string) => archive.find(normalizePosix(`${dir}/${file}`))?.path ?? null;
+    const phonemesPath =
+      resolveRelative(archive, dir, asStr(cfg.phonemes)) ??
+      own("phonemes.txt") ??
+      (shared
+        ? null
+        : findFirst(archive, ["phonemes.json", "files/phonemes.json", "phonemes.txt", "dsdur/phonemes.txt", "dsdur/phonemes.json", "dsmain/phonemes.txt"]));
+    if (!phonemesPath && !shared) {
+      throw new Error("Invalid DiffSinger voicebank: the phoneme table (phonemes.txt or phonemes.json) was not found.");
+    }
+    const namedLanguages = asStr(cfg.languages);
+    const languagesPath =
+      resolveRelative(archive, dir, namedLanguages) ?? (shared ? null : findFirst(archive, ["languages.json", "files/languages.json", "dsdur/languages.json"]));
+    const languages = languagesPath
+      ? new Map(Object.entries(JSON.parse(await archive.readText(languagesPath)) as Record<string, number>).map(([k, v]) => [k.toLowerCase(), Number(v)]))
+      : (shared?.languages ?? new Map<string, number>());
+    return phonemesPath
+      ? { phonemeToId: parsePhonemeTable(phonemesPath, await archive.readText(phonemesPath)), languages, phonemesPath }
+      : { ...shared!, languages };
+  };
+  const acousticVocab = await readVocab(rootDir, rootCfg, null);
+  const durVocab = durCfgPath ? await readVocab("dsdur", durCfg, acousticVocab) : acousticVocab;
+  // A model without a linguistic encoder runs the one of the model before it, which needs the IDs of that model.
+  const pitchVocab =
+    !ownLinguisticPitchPath ? durVocab : pitchCfgPath ? await readVocab("dspitch", pitchCfg, acousticVocab) : acousticVocab;
+  const varianceVocab =
+    !ownLinguisticVariancePath ? pitchVocab : varCfgPath ? await readVocab("dsvariance", varCfg, acousticVocab) : acousticVocab;
 
-  const { phonemeToId, idToPhoneme } = await parsePhonemeTable(archive, phonemesPath);
-  const variancePhonemeToId =
-    variancePhonemesPath && variancePhonemesPath !== phonemesPath
-      ? (await parsePhonemeTable(archive, variancePhonemesPath)).phonemeToId
-      : phonemeToId;
-
-  // Languages map (languages.json)
-  const languagesPath =
-    resolveRelative(archive, rootDir, asStr(rootCfg.languages)) ??
-    resolveRelative(archive, "dsdur", asStr(durCfg.languages)) ??
-    findFirst(archive, ["languages.json", "files/languages.json"]);
-  const languages = new Map<string, number>();
-  if (languagesPath) {
-    const parsed = JSON.parse(await archive.readText(languagesPath)) as Record<string, number>;
-    for (const [k, v] of Object.entries(parsed)) languages.set(k.toLowerCase(), Number(v));
-  }
-
-  // Dictionaries grouped by language (preferring dsdict-*.yaml over plain dictionary-*.txt)
   const dictPaths = archive
     .list()
     .map((e) => e.path)
-    .filter((p) => /(?:^|\/)(?:dsdict[^/]*\.ya?ml|dictionary[^/]*\.txt)$/i.test(p))
-    .sort((a, b) => Number(a.endsWith(".txt")) - Number(b.endsWith(".txt")) || a.localeCompare(b));
-
-  const dictionariesByLang = new Map<string, Map<string, string[]>>();
-  const dictPathsByLang = new Map<string, string[]>();
-  const vowels = new Set<string>(["a", "i", "u", "e", "o", "N", "A", "I", "U", "E", "O"]);
-  const glides = new Set<string>(["y", "w", "j"]);
-
-  for (const p of dictPaths) {
-    const lang = langTagFromDictPath(p);
-    let list = dictPathsByLang.get(lang);
-    if (!list) {
-      list = [];
-      dictPathsByLang.set(lang, list);
-    }
-    list.push(p);
+    .filter((p) => DICTIONARY_FILE.test(p));
+  const dictPathByLang = new Map<string, string>();
+  for (const lang of new Set(dictPaths.map(langTagFromDictPath))) {
+    const path = chooseDictionary(dictPaths, lang);
+    if (path && langTagFromDictPath(path) === lang) dictPathByLang.set(lang, path);
   }
-
-  const ensureLanguageLoaded = async (rawLang: string): Promise<Map<string, string[]>> => {
+  const dictionariesByLang = new Map<string, PhonemeDictionary>();
+  const ensureLanguageLoaded = async (rawLang: string): Promise<PhonemeDictionary> => {
     const lang = rawLang.toLowerCase();
     const cached = dictionariesByLang.get(lang);
     if (cached) return cached;
-    const map = new Map<string, string[]>();
-    dictionariesByLang.set(lang, map);
-    const paths = dictPathsByLang.get(lang) ?? [];
-    for (const p of paths) {
-      await parseSingleDictionary(archive, p, map, vowels, glides);
-    }
-    return map;
+    const path = dictPathByLang.get(lang);
+    const loaded = path
+      ? await parseSingleDictionary(archive, path)
+      : lang === "default"
+        ? { entries: new Map(), symbols: new Map() }
+        : await ensureLanguageLoaded("default");
+    dictionariesByLang.set(lang, loaded);
+    return loaded;
   };
-
-  // Eagerly parse default + ja dictionaries to keep initial load instant on 28-language voicebanks;
-  // other languages (en, zh, ko, es, fr, de, ...) load lazily on first use via ensureLanguageLoaded().
+  // The others load on first use, as a voicebank may have many languages.
   await ensureLanguageLoaded("default");
   await ensureLanguageLoaded("ja");
-  const dictionary = new Map<string, string[]>();
-  for (const [k, v] of dictionariesByLang.get("default") ?? []) dictionary.set(k, v);
-  for (const [k, v] of dictionariesByLang.get("ja") ?? []) dictionary.set(k, v);
 
-  // Speakers & per-module embeddings (.emb)
-  const speakers: string[] = [];
-  if (Array.isArray(rootCfg.speakers)) {
-    for (const s of rootCfg.speakers) {
-      if (typeof s === "string" && s.trim()) {
-        const key = speakerKeyFromPath(s);
-        if (key && !speakers.includes(key)) speakers.push(key);
-      }
-    }
-  }
-
-  const moduleEmbeddings: ModuleEmbeddings = {
-    acoustic: new Map(),
-    dur: new Map(),
-    pitch: new Map(),
-    variance: new Map(),
+  // Speakers of each model. A model without its own dsconfig.yaml uses the main one.
+  const acousticSpeakers = await loadSpeakers(archive, rootConfigPath, rootCfg);
+  const speakersOf = async (cfgPath: string | null, cfg: Record<string, YamlValue>) =>
+    cfgPath ? loadSpeakers(archive, cfgPath, cfg) : acousticSpeakers;
+  const moduleSpeakers = {
+    acoustic: acousticSpeakers,
+    dur: await speakersOf(durCfgPath, durCfg),
+    pitch: await speakersOf(pitchCfgPath, pitchCfg),
+    variance: await speakersOf(varCfgPath, varCfg),
   };
-
-  for (const entry of archive.list()) {
-    if (!entry.path.toLowerCase().endsWith(".emb")) continue;
-    const emb = await readEmbedding(archive, entry.path);
-    if (!emb) continue;
-    const key = speakerKeyFromPath(entry.path);
-    if (!speakers.includes(key)) speakers.push(key);
-    if (entry.path.startsWith("dsdur/")) moduleEmbeddings.dur.set(key, emb);
-    else if (entry.path.startsWith("dspitch/")) moduleEmbeddings.pitch.set(key, emb);
-    else if (entry.path.startsWith("dsvariance/")) moduleEmbeddings.variance.set(key, emb);
-    else moduleEmbeddings.acoustic.set(key, emb);
-  }
 
   const config: VoicebankConfig = {
     name,
@@ -562,12 +599,9 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     pitchPath,
     variancePath,
     vocoderPath,
-    phonemesPath,
-    variancePhonemesPath,
-    languagesPath,
     dictPaths,
-    speakers,
-    useLangId: asBool(rootCfg.use_lang_id) || languages.size > 0,
+    speakers: acousticSpeakers?.names ?? [],
+    useLangId: asBool(rootCfg.use_lang_id) || acousticVocab.languages.size > 0,
     useKeyShiftEmbed: asBool(rootCfg.use_key_shift_embed),
     useSpeedEmbed: asBool(rootCfg.use_speed_embed),
     useEnergyEmbed: asBool(rootCfg.use_energy_embed),
@@ -586,18 +620,12 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   return {
     archive,
     config,
-    phonemeToId,
-    idToPhoneme,
-    variancePhonemeToId,
-    languages,
+    vocabs: { acoustic: acousticVocab, dur: durVocab, pitch: pitchVocab, variance: varianceVocab },
+    speakers: moduleSpeakers,
+    subbanks,
     dictionariesByLang,
-    dictPathsByLang,
+    dictPathByLang,
     ensureLanguageLoaded,
-    dictionary,
-    vowels,
-    glides,
-    speakerEmbeddings: moduleEmbeddings.acoustic,
-    moduleEmbeddings,
     externalVocoder,
   };
 }

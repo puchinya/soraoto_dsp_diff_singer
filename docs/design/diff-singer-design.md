@@ -105,10 +105,11 @@ soraoto_dsp_diff_singer/
 - `host.file("voicebanks", state.voicebank)` から `Blob` を受け取る。
 - `Blob.slice()` で EOCD と Central Directory だけを読み込み、各エントリ（`.yaml`, `.txt`, `.json`, `.onnx`, `.emb`）は必要時にのみ `slice()` ＋ `DecompressionStream("deflate-raw")` で展開する。
 - ルート直下に単一フォルダのみがある ZIP（例: `MySinger/dsconfig.yaml`）は自動的にプレフィックスを剥がして正規化する。
+- 音素表と話者はモデルごとに持つ（`LoadedVoicebank.vocabs` / `speakers`）。音素列はトークン名のまま運び、各モデルへ渡す直前に `encodeTokens` でそのモデルの ID へ変換する。話者埋め込みは `pipeline/speakers.ts` で、モデルごとに選ぶ。
 
 ### 4.2 日本語音素化（`phonemizer/ja.ts`）
 1. 歌詞の読み文字列を Unicode NFC 正規化し、カタカナ→ひらがな統一および小書き文字（`きゃ`、`しゅ`、`ふぁ` 等）の結合を行う。
-2. 音源の辞書（`dsdict-ja.yaml` / `dictionary.txt`）を参照し、最長一致で音素列へ変換する。
+2. 音源の日本語の辞書（なければ言語名の付かない辞書）を参照し、最長一致で音素列へ変換する。
 3. 辞書にない場合は標準的な日本語 CV/VCV 音素分解（ローマ字変換経由）へフォールバックし、音源の `phonemes.json` / `phonemes.txt` に存在するトークンへマッピングする。
 4. 音符間の休符には `SP`、ブレス指定やフレーズ先頭・末尾の吸気には `AP`（音源辞書に存在する場合）を挿入する。
 5. メリスマ（`lyric.index > 0`）は直前音符の末尾母音を延長音素として接続する。

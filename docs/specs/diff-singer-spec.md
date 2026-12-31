@@ -98,7 +98,7 @@
 |---|---|---|---|
 | `voicebank` | `file` | 任意 | `voicebanks` 枠から選んだ音源ファイル名 |
 | `vocoder` | `file` | 任意 | `vocoders` 枠から選んだ外部ボコーダファイル名。未指定なら音源同梱ボコーダを使用 |
-| `speaker` | `string` | 任意 | マルチ話者音源の主話者名。未指定なら音源の既定話者を使用 |
+| `speaker` | `string` | 任意 | マルチ話者音源の主話者名。未指定なら音源の既定話者を使用（§6.1） |
 | `speaker_b` | `string` | 任意 | `speaker_mix` でブレンドする副話者名。未指定ならブレンドしない |
 | `seed` | `int` (`0..2147483647`) | 任意 | 拡散推論の乱数基準シード（既定 `0`） |
 
@@ -133,7 +133,18 @@
   - 音高予測モデル: `dspitch/pitch.onnx`（および `dspitch/dsconfig.yaml`）
   - バリアンス予測モデル: `dsvariance/variance.onnx`（および `dsvariance/dsconfig.yaml`）
   - 同梱ボコーダ: `dsvocoder/*.onnx` + `vocoder.yaml`（または `vocoder` 指定パス）
-  - 話者埋め込み: `*.emb` または `speakers` 定義
+  - 話者埋め込み: `dsconfig.yaml` の `speakers` と、それが指す `*.emb`
+
+音源の読み方は OpenUtau に合わせる。
+
+- **音素と言語の ID:** 音響・`dsdur`・`dspitch`・`dsvariance` は、それぞれの `dsconfig.yaml` が指す音素表と `languages.json` を使う。自分の表がないモデルは音響モデルの表を使う。自分の言語エンコーダがなく、別のモデルのものを代わりに使うモデルは、そのモデルの表を使う。`phonemes.txt` の ID は行番号とし、空行も数える。言語の接頭辞（`ja/` など）がない音素の言語 ID は `0` とする。
+- **辞書:** 言語ごとに 1 つだけ使う。`dsdur/dsdict-<lang>.yaml` があればそれを、なければ `dsdur/dsdict.yaml` を使い、複数の辞書を混ぜない。言語タグのない歌詞（`und` を含む）は、文字種から言語が決まらず、日本語の辞書になくて `dsdict.yaml` にあれば、`dsdict.yaml` を使う。広東語（`yue`）の辞書は `dsdict-zh-yue.yaml` とする。フランス語は `dsdict-fr-millefeuille.yaml`、ドイツ語は `dsdict-de-marzipan.yaml` も、`dsdict-fr.yaml` と `dsdict-de.yaml` がなければ使う。そのほかの名前（`dsdict-en-tgm.yaml` など）の辞書は使わない。`symbols` で宣言していない音素と、`dsdur` の音素表にない音素は、項目から除く。`dsdur` に辞書がない音源では、ほかの場所の辞書と `dictionary*.txt` も同じ順で探す。
+- **音素の種別:** 辞書の `symbols` の `type` が `vowel` なら母音、`semivowel` と `liquid` ならグライド、それ以外は子音とする。`SP` と `AP` は、辞書の宣言によらず母音とする。そのため、ブレスや無音の後の `+` とメリスマは、ブレスや無音を伸ばす。`symbols` で宣言していない音素には、内蔵の日本語の種別を使う。
+- **`mel_base`:** `dsconfig.yaml` と `vocoder.yaml` のどちらも、省略時は `10` とする。
+- **同梱ボコーダ:** `dsvocoder/vocoder.yaml` を優先し、なければ `dsconfig.yaml` の `vocoder` を使う。`state.vocoder` を指定した場合は、それをどちらよりも優先する。
+- **既定の話者:** `speaker` が未指定なら、`character.yaml` の `subbanks` から選ぶ。`dsdur` は最初のサブバンク、ほかのモデルは色の名前順で最初の色（色なしが先頭）の最初のサブバンクを使う。その `suffix` に一致する話者がなければ、`speakers` の先頭を使う。
+- **選んだ話者:** `speaker` と `speaker_b` は、`speakers` の全体、または末尾のパスと照合する（大文字と小文字の違いは許す）。音響モデル以外では、フォルダを除いた名前でも照合する。音響モデルに一致する話者がなければ、使える話者の名前を示すエラーにする。音響モデル以外にない場合、`speaker` は既定の話者を使い、`speaker_b` はブレンドしない。
+- **エラー:** モデルの音素表にない音素、話者埋め込みの欠落や長さの不足は、対象の名前と確認するファイルを示すエラーにする。辞書の項目に使える音素が残らない音符は無音にする。辞書にない歌詞は内蔵の規則で推測し、推測できなければ `a`、音源に `a` がなければ無音とする。どちらもフレーズ全体は失敗させない。
 
 ### 6.2 歌詞・音素とタイミング（§31.16, §39.7）
 
