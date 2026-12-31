@@ -97,7 +97,8 @@ function asStr(v: YamlValue | undefined): string | null {
 }
 
 function asNum(v: YamlValue | undefined, fallback: number): number {
-  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  const n = typeof v === "string" && v.trim() ? Number(v) : v; // a quoted number is a number too
+  return typeof n === "number" && Number.isFinite(n) ? n : fallback;
 }
 
 function asBool(v: YamlValue | undefined, fallback = false): boolean {
@@ -448,6 +449,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   // Bundled vocoder detection
   let vocoderPath: string | null = null;
   let vocoderCfg: Record<string, YamlValue> | null = null;
+  let vocoderCfgPath = "vocoder.yaml";
   const firstOnnxIn = (dir: string) =>
     archive.list().find((e) => e.path.startsWith(`${dir}/`) && e.path.toLowerCase().endsWith(".onnx"))?.path ?? null;
   const useVocoderYaml = async (path: string) => {
@@ -460,6 +462,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
       (yamlDir && yamlDir !== rootDir ? firstOnnxIn(yamlDir) : null);
     if (!vocoderPath) return; // the settings belong to the missing model
     vocoderCfg = vocCfg;
+    vocoderCfgPath = path;
   };
   // OpenUtau DiffSingerSinger.getVocoder: dsvocoder/ of the voicebank comes before the one that dsconfig.yaml names.
   const bundledYaml = findFirst(archive, [normalizePosix(`${rootDir}/dsvocoder/vocoder.yaml`), "dsvocoder/vocoder.yaml"]);
@@ -494,6 +497,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
       if (vocYamlPath) {
         const vocCfg = asObj(parseYaml(await vocZip.readText(vocYamlPath)));
         vocoderCfg = vocCfg;
+        vocoderCfgPath = vocYamlPath;
         const yamlDir = vocYamlPath.includes("/") ? vocYamlPath.slice(0, vocYamlPath.lastIndexOf("/")) : "";
         extModelPath = resolveRelative(vocZip, yamlDir, asStr(vocCfg.model) ?? "model.onnx");
       }
@@ -512,7 +516,7 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
   }
 
   // A vocoder without vocoder.yaml says nothing about itself, so it counts as made for this voicebank.
-  const vocoderMel = vocoderCfg ? melSettings(vocoderCfg, "vocoder.yaml") : acousticMel;
+  const vocoderMel = vocoderCfg ? melSettings(vocoderCfg, vocoderCfgPath) : acousticMel;
   checkVocoderMatches(acousticMel, vocoderMel);
   const vocoderPitchControllable = asBool(asObj(vocoderCfg).pitch_controllable);
 

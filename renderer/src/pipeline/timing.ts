@@ -1,7 +1,7 @@
 /** Phoneme timing & §31.16 phoneme_offsets resolution.
  *  Strictly enforces ordering, minimum duration, SP pruning on contiguous/overlapped transitions,
  *  cumulative frame rounding (zero drift), and bounds checked by soraoto_dsl `phonemesOf`. */
-import type { PhraseSequence } from "../phonemizer/index.ts";
+import { endFrame, type PhraseSequence } from "../phonemizer/index.ts";
 import type { Phoneme, RenderNote } from "../types.ts";
 
 export interface ResolvedTiming {
@@ -49,7 +49,7 @@ export function defaultTokenDurations(seq: PhraseSequence): Float32Array {
       return note >= 0 && !seq.notePhonemes[note].vowels[seq.tokenIndexInNote[tok + k]];
     });
     const count = short.filter(Boolean).length;
-    const each = seq.noteRest[w] ? DEFAULT_CONSONANT_SEC : Math.min(DEFAULT_CONSONANT_SEC, (dur * 0.6) / Math.max(1, count));
+    const each = seq.noteRest[w] || dur <= 0 ? DEFAULT_CONSONANT_SEC : Math.min(DEFAULT_CONSONANT_SEC, (dur * 0.6) / Math.max(1, count));
     const rest = Math.max(0.01, dur - each * count) / Math.max(1, div - count);
     for (let k = 0; k < div; k++) out[tok + k] = short[k] ? each : rest;
     tok += div;
@@ -59,7 +59,7 @@ export function defaultTokenDurations(seq: PhraseSequence): Float32Array {
 
 /** Durations in seconds from the frames that dur.onnx predicts (OpenUtau DiffSingerBasePhonemizer.ProcessPart).
  *  The consonants after a rest keep their predicted length. Every other word, which runs from the onset of a note to that
- *  of the next one, is stretched as a whole to fill its time. */
+ *  of the next one, is stretched as a whole to fill its time. The word of a note that starts together with the next one has no time, so it stays as predicted. */
 export function alignPredictedDurations(seq: PhraseSequence, frames: ArrayLike<number>, frameHz: number): Float32Array {
   if (frames.length !== seq.tokens.length) {
     throw new Error(
@@ -71,7 +71,7 @@ export function alignPredictedDurations(seq: PhraseSequence, frames: ArrayLike<n
   for (let w = 0; w < seq.wordDiv.length; w++) {
     const word = out.subarray(tok, tok + Number(seq.wordDiv[w]));
     tok += word.length;
-    if (seq.noteRest[w]) continue;
+    if (seq.noteRest[w] || seq.wordDurSec[w] <= 0) continue;
     const sum = word.reduce((a, b) => a + b, 0);
     for (let k = 0; k < word.length; k++) word[k] = (sum > 0 ? word[k] / sum : 1 / word.length) * seq.wordDurSec[w];
   }
@@ -261,7 +261,7 @@ export function resolveTiming(
     const f =
       i === 0
         ? leadingSpFrames
-        : Math.max(1, Math.round((outSegEndSec[i] - originSec) * frameHz) - curFrame);
+        : Math.max(1, endFrame((outSegEndSec[i] - originSec) * frameHz) - curFrame);
     tokenDurFrames[i] = BigInt(f);
     tokenDurSec[i] = f / frameHz;
     curFrame += f;
@@ -324,7 +324,7 @@ export function resolveTiming(
     const isLast = i === rawNoteSegs.length - 1;
     const targetFrame = isLast
       ? totalFrames
-      : Math.min(totalFrames, Math.max(noteCurFrame, Math.round((seg.endSec - originSec) * frameHz)));
+      : Math.min(totalFrames, Math.max(noteCurFrame, endFrame((seg.endSec - originSec) * frameHz)));
     const f = targetFrame - noteCurFrame;
     if (f <= 0) continue;
     noteDurList.push(BigInt(f));

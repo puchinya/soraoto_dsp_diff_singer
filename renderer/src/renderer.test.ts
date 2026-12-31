@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deflateRawSync } from "node:zlib";
-import { buildPhraseSequence, preparePhraseLanguages } from "./phonemizer/index.ts";
+import { buildPhraseSequence, endFrame, preparePhraseLanguages } from "./phonemizer/index.ts";
 import { katakanaToHiragana, phonemizeJapaneseSyllable } from "./phonemizer/ja.ts";
 import { buildBasePitchMidi, resamplePaddedCurve, sampleParamFrames, scaleOpenUtauGender } from "./pipeline/curves.ts";
 import { legacySpeedupForSteps, synthesizePhrase, type VoicebankSessions } from "./pipeline/synth.ts";
@@ -955,6 +955,13 @@ describe("voicebank handling that matches OpenUtau", () => {
     const seq = buildPhraseSequence([note("cat", 0, 48000)], 48000, vb.config.durFrameHz, vb);
     // DurationsMsToFrames: 500 ms are 43.07 frames, and round(43.07 + 0.5) is 44; 1500 ms end at round(129.2 + 0.5) = 130.
     expect(Array.from(seq.wordDurFrames)).toEqual([44n, 86n]);
+    expect([3, 4, 3.2, 3.7].map(endFrame)).toEqual([4, 4, 4, 4]); // halves go to the even number
+    const timing = resolveTiming([note("cat", 0, 48000)], seq, alignPredictedDurations(seq, [40, 6.3, 95, 5], vb.config.durFrameHz), 48000, vb.config.frameHz, 48000);
+    // Ends: SP 8, k 14.3, a 96.13, t 100.43, SP 108.43 frames. The notes: 14.3, 100.43 and 108.43.
+    expect(Array.from(timing.tokenDurFrames)).toEqual([8n, 7n, 82n, 4n, 8n]);
+    expect(Array.from(timing.noteDurFrames)).toEqual([15n, 86n, 8n]);
+    // A note shorter than a frame does not move the next one.
+    expect(place([note("cat", 0, 240), note("cat", 240, 48240)], [40, 6, 45, 5, 6, 95, 5])[4][1]).toBeCloseTo(0.005, 4);
     expect(() => alignPredictedDurations(seq, [1, 2], 86)).toThrow(/returned 2 durations for 4 phonemes/);
     // Without a duration model, the consonant at the end of a word is short too.
     expect(defaultTokenDurations(seq)[3]).toBeCloseTo(0.065);
@@ -1015,6 +1022,8 @@ describe("voicebank handling that matches OpenUtau", () => {
     const diffusion = "use_shallow_diffusion: true\nmax_depth: 600\n";
     expect(await depth(diffusion, ["depth", "speedup"], { DEPTH: 0.5 })).toEqual([500, 25]);
     expect(await depth(diffusion, ["depth", "speedup"], { STEPS: 7 })).toEqual([595, 85]);
+    // DsConfig leaves a missing max_depth at 0.
+    expect((await depth("use_continuous_acceleration: true\nuse_variable_depth: true\n", ["depth", "steps"], {}))[0]).toBe(0);
     await expect(load({ "dsconfig.yaml": "acoustic: acoustic.onnx\nuse_variable_depth: true\nmax_depth: -1\n" })).rejects.toThrow(/max_depth/);
   });
 
@@ -1031,10 +1040,11 @@ describe("voicebank handling that matches OpenUtau", () => {
       await expect(withVocoder("", setting)).rejects.toThrow(new RegExp(`does not fit.*${key} \\(vocoder .*, voicebank ${value}\\)`));
       await withVocoder(setting, setting);
     }
+    await expect(withVocoder('hop_size: "256"')).rejects.toThrow(/hop_size \(vocoder 256/);
     // Only the base can be converted.
     expect((await withVocoder("mel_base: e", "mel_base: 10")).config.vocoderMelBase).toBe("e");
-    await expect(withVocoder("mel_base: 2")).rejects.toThrow(/mel_base in vocoder.yaml/);
-    await expect(withVocoder("mel_scale: bark")).rejects.toThrow(/mel_scale in vocoder.yaml/);
+    await expect(withVocoder("mel_base: 2")).rejects.toThrow(/mel_base in dsvocoder\/vocoder.yaml/);
+    await expect(withVocoder("mel_scale: bark")).rejects.toThrow(/mel_scale in dsvocoder\/vocoder.yaml/);
     await expect(withVocoder("num_mel_bins: 256", "num_mel_bins: 256")).rejects.toThrow(/between 1 and 255/);
 
     // The vocoder of the user is the one that counts, not the bundled one.
@@ -1042,6 +1052,8 @@ describe("voicebank handling that matches OpenUtau", () => {
     const zip = (yaml: string) => makeZip([{ path: "vocoder.yaml", body: `model: x.onnx\n${yaml}` }, { path: "x.onnx", body: model }]);
     await load(bad, zip(""));
     await load(bad, new Blob([model]));
+    const other = makeZip([{ path: "dsconfig.yaml", body: "model: x.onnx\nmel_base: 2\n" }, { path: "x.onnx", body: model }]);
+    await expect(load({}, other)).rejects.toThrow(/mel_base in dsconfig.yaml/);
     await expect(load({}, zip("hop_size: 256\n"))).rejects.toThrow(/hop_size \(vocoder 256, voicebank 512\)/);
   });
 

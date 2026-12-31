@@ -69,7 +69,7 @@
 | 6 | `energy` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 声量ダイナミクスのオフセット（音源が対応する場合） |
 | 7 | `voicing` | `float` | `-1.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | 有声度のオフセット（音源が対応する場合） |
 | 8 | `steps` | `int` | `1..100` | `20` | `step` / `none` | 合成器 | 音響モデルの拡散（またはフロー）推論のステップ数 |
-| 9 | `depth` | `float` | `0.0..1.0` | `1.0` | `step` / `none` | 合成器 | Shallow Diffusion の深さ。音源の `max_depth` を上限とし、超える値は上限にする。`use_variable_depth`（または `use_shallow_diffusion`）が偽の音源では常に `1.0` |
+| 9 | `depth` | `float` | `0.0..1.0` | `1.0` | `step` / `none` | 合成器 | Shallow Diffusion の深さ。音源の `max_depth`（省略時は `0`）を上限とし、超える値は上限にする。`use_variable_depth`（または `use_shallow_diffusion`）が偽の音源では常に `1.0` |
 | 10 | `language` | `enum` | `auto`, `ja`, `en`, `zh`, `ko`, `es`, `fr`, `de`, `it`, `pt`, `ru`, `ar`, `th`, `vi` | `auto` | `step` / `none` | 合成器 | 歌詞の音素化に使う言語（`auto` は歌詞の `language` タグ・文字種・音源辞書から自動判定） |
 | 11 | `pitch_steps` | `int` | `1..100` | `10` | `step` / `none` | 合成器 | ピッチ予測モデルの推論ステップ数（OpenUtau 既定 `10`） |
 | 12 | `variance_steps` | `int` | `1..100` | `20` | `step` / `none` | 合成器 | バリアンス予測モデルの推論ステップ数（OpenUtau 既定 `20`） |

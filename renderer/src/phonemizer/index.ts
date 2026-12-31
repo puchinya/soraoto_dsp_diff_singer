@@ -43,6 +43,13 @@ export interface PhraseSequence {
 
 const DEFAULT_PAD_SEC = 0.5;
 
+/** Frame at which a time ends, given in frames (OpenUtau DiffSingerUtils.DurationsMsToFrames: Math.Round(frames + 0.5),
+ *  which rounds halves to even). The models were trained with this rounding. */
+export function endFrame(frames: number): number {
+  const x = Math.round(frames * 1e6) / 1e6 + 0.5; // without the error of the calculation, which would break ties
+  return x % 1 === 0.5 ? 2 * Math.round(x / 2) : Math.round(x);
+}
+
 /** Minimal English OOV grapheme-to-ARPAbet fallback when a word is absent from dsdict-en. */
 const EN_G2P_RULES: [RegExp, string[]][] = [
   [/^tion/, ["sh", "ax", "n"]],
@@ -329,7 +336,7 @@ export function buildPhraseSequence(
   for (let i = 0; i < notes.length; i++) {
     const n = notes[i];
     const startSec = n.start / sampleRate;
-    const endSec = Math.max(startSec + 1 / frameHz, n.end / sampleRate);
+    const endSec = n.end / sampleRate;
     const { phonemes: phs, consonantCount } = notePhonemes[i];
 
     // If there was a rest gap after the previous note, create a rest word before note i so note i's consonants attach to it.
@@ -348,7 +355,7 @@ export function buildPhraseSequence(
         });
       } else {
         // Contiguous notes: previous word spans seamlessly up to this note's vowel onset.
-        prev.endSec = Math.max(prev.startSec + 1 / frameHz, startSec);
+        prev.endSec = Math.max(prev.startSec, startSec);
       }
     }
 
@@ -394,7 +401,7 @@ export function buildPhraseSequence(
   const noteRestList: number[] = [];
 
   for (const w of words) {
-    const durSec = Math.max(1 / frameHz, w.endSec - w.startSec);
+    const durSec = w.endSec - w.startSec;
     for (let k = 0; k < w.tokens.length; k++) {
       tokens.push(w.tokens[k]);
       tokenNoteList.push(w.tokenNote[k]);
@@ -414,10 +421,7 @@ export function buildPhraseSequence(
   let prevCumFrames = 0;
   for (let i = 0; i < wordDurSecList.length; i++) {
     cumSec += wordDurSecList[i];
-    // Math.Round(frames + 0.5) of .NET, which rounds halves to even.
-    const x = cumSec * frameHz + 0.5;
-    const rounded = x % 1 === 0.5 ? 2 * Math.round(x / 2) : Math.round(x);
-    const nextCumFrames = Math.max(prevCumFrames + 1, rounded);
+    const nextCumFrames = Math.max(prevCumFrames + 1, endFrame(cumSec * frameHz));
     wordDurFrames[i] = BigInt(nextCumFrames - prevCumFrames);
     prevCumFrames = nextCumFrames;
   }

@@ -13,7 +13,7 @@
 | 設定の不一致と予測値の欠落 | ボコーダとのメル設定の不一致、音響モデルに必要なバリアンスの欠落はエラー（`InvokeDiffsinger` 準拠） | `renderer/src/voicebank.ts`, `renderer/src/pipeline/synth.ts` |
 | 拗音（C-G-V）のノート開始位置 | 子音＋グライド＋母音のときグライドをノート内（母音側）に配置（`ProcessWord` 準拠）。辞書の `type` が `semivowel` または `liquid` の音素をグライドとする（`G2pDictionary.AddSymbol` 準拠） | `renderer/src/phonemizer/index.ts` |
 | `pitch.onnx` ノートタイムライン | ノート境界（母音頭）基準の `note_dur` / `note_midi` / `note_rest`、休符群の最近傍ノート音高補間（`PaddedNoteTimeline` 準拠） | `renderer/src/pipeline/timing.ts` |
-| 前後 `SP` パディングと累積丸め | `headFrames = 8`、`tailFrames = 8`、および全トークン累積丸めによるドリフト防止と潰れたノート間 `SP` の除去 | `renderer/src/pipeline/timing.ts` |
+| 前後 `SP` パディングと累積丸め | `headFrames = 8`、`tailFrames = 8`、累積した長さを `round(x + 0.5)`（偶数丸め）でフレームに直す `DurationsMsToFrames` 準拠の丸め（`word_dur` / `ph_dur` / `durations` / `note_dur`）と、潰れたノート間 `SP` の除去 | `renderer/src/pipeline/timing.ts` |
 | ピッチ表現とステップ数 | `pitch_expr`（`PEXP` → `expr` テンソル）、`pitch_steps`（既定 `10`）、`variance_steps`（既定 `20`）、`steps`（既定 `20`） | `descriptor.json`, `renderer/src/pipeline/synth.ts` |
 | `tone_shift` と `pitch_controllable` | `variance.onnx` の `pitch` に `tone_shift` を加算し、ボコーダ `vocoder.yaml` の `pitch_controllable: true` のときのみ音響モデル `f0` にも適用（ボコーダ `f0` は非シフト） | `renderer/src/voicebank.ts`, `renderer/src/pipeline/synth.ts` |
 | `gender` スケーリング | `dsconfig.yaml` の `augmentation_args.random_pitch_shifting.range` に基づく OpenUtau `GENC` の ±12 半音基準スケーリング（0 境界ガード付き） | `renderer/src/pipeline/curves.ts`, `renderer/src/pipeline/synth.ts` |
