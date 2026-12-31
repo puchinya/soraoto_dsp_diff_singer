@@ -723,7 +723,7 @@ describe("voicebank handling that matches OpenUtau", () => {
     expect(seq.notePhonemes[2].consonantCount).toBe(1);
     // The same word in katakana, or with a prolonged vowel, gets no similar phoneme either.
     const variants = buildPhraseSequence([note("ン", 0, 24000), note("んー", 24000, 48000)], 48000, 86, vb);
-    expect(variants.notePhonemes.map((n) => n.phonemes)).toEqual([["SP"], ["a"]]);
+    expect(variants.notePhonemes.map((n) => n.phonemes)).toEqual([["SP"], ["SP"]]);
   });
 
   it("keeps a phrase going when the voicebank lacks the phonemes of a lyric", async () => {
@@ -734,7 +734,10 @@ describe("voicebank handling that matches OpenUtau", () => {
 
     const noCl = await load({});
     const geminate = buildPhraseSequence([note("っか", 0, 48000), note("っ", 48000, 60000), note("か", 60000, 72000, { index: 1 })], 48000, 86, noCl);
-    expect(geminate.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["SP"], ["a"]]);
+    expect(geminate.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["SP"], ["SP"]]);
+    // A breath is held, not followed by the vowel before it, as OpenUtau gives a "+" note to the lyric that it extends.
+    const breath = buildPhraseSequence(["か", "br", "+", "+~"].map((w, i) => note(w, i * 24000, (i + 1) * 24000)), 48000, 86, noCl);
+    expect(breath.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["AP"], ["AP"], ["AP"]]);
     expect(geminate.notePhonemes[0].consonantCount).toBe(1);
   });
 

@@ -71,16 +71,9 @@ const EN_G2P_RULES: [RegExp, string[]][] = [
   [/^([bdfghjklmnprstvwz])/, ["$1"]],
 ];
 
-function mapPhonemeForLang(ph: string, lang: string, vocab: ReadonlyMap<string, number>): string | null {
-  if (vocab.has(ph)) return ph;
-  if (lang && vocab.has(`${lang}/${ph}`)) return `${lang}/${ph}`;
-  const lower = ph.toLowerCase();
-  if (vocab.has(lower)) return lower;
-  if (lang && vocab.has(`${lang}/${lower}`)) return `${lang}/${lower}`;
-  const upper = ph.toUpperCase();
-  if (vocab.has(upper)) return upper;
-  if (lang && vocab.has(`${lang}/${upper}`)) return `${lang}/${upper}`;
-  return lang === "ja" ? findPhoneme(ph, vocab) : null;
+/** English phoneme as the voicebank writes it, whose letter case may differ from the built-in rules. */
+function findEnglishPhoneme(ph: string, vocab: ReadonlyMap<string, number>): string | null {
+  return findPhoneme(ph, vocab, "en") ?? findPhoneme(ph.toLowerCase(), vocab, "en") ?? findPhoneme(ph.toUpperCase(), vocab, "en");
 }
 
 /** Resolves the target ISO 639-1 language tag for a note from forced language, lyric tag, and script. */
@@ -169,7 +162,7 @@ function phonemizeEnglishOov(word: string, vocab: ReadonlyMap<string, number>): 
     if (!matched) s = s.slice(1);
   }
   return raw
-    .map((p) => mapPhonemeForLang(p, "en", vocab) ?? mapPhonemeToVocab(p, vocab))
+    .map((p) => findEnglishPhoneme(p, vocab) ?? mapPhonemeToVocab(p, vocab))
     .filter((p): p is string => p !== null);
 }
 
@@ -282,8 +275,8 @@ export function buildPhraseSequence(
       }
     }
     const lastVowelIdx = kinds.lastIndexOf("vowel");
-    // A note after a breath or rest extends the vowel before it.
-    if (lastVowelIdx >= 0 && !/^(?:.*\/)?(?:SP|AP)$/.test(phs[lastVowelIdx])) prevVowel = phs[lastVowelIdx];
+    // A breath or rest continues too: SP and AP are vowels.
+    if (lastVowelIdx >= 0) prevVowel = phs[lastVowelIdx];
     notePhonemes.push({ noteIndex: i, phonemes: phs, consonantCount, lang });
   }
 
