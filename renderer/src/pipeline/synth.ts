@@ -7,6 +7,7 @@ import { LANGUAGE_ENUM, PARAM, type Rendered, type RenderRequest, type RenderToo
 import { encodeTokens, type LoadedVoicebank, type ModuleName } from "../voicebank.ts";
 import type { WebGpuRuntime } from "../webgpu.ts";
 import {
+  applyNoteLoudness,
   buildBasePitchMidi,
   constantParam,
   midiToHz,
@@ -473,6 +474,7 @@ export async function synthesizePhrase(
     if (!Number.isFinite(rawWave[i])) rawWave[i] = 0;
   }
   const audio = resampleAudio(rawWave, config.sampleRate, request.sample_rate);
+  applyNoteLoudness(audio, request.notes, timing.phonemes, timing.leadSamples, request.sample_rate);
   tools.progress(1);
 
   return {

@@ -1,12 +1,13 @@
 /** Note-list phonemizer turning §31.16 RenderNote[] into OpenUtau DiffSinger word & phoneme sequences.
  *  Supports Japanese + multilingual voicebank dictionaries (dsdict-<lang>.yaml / dictionary-<lang>.txt),
- *  script auto-detection, OpenUtau slurs (+~, +*), AP/SP/raw phoneme tokens, and C-G-V glide onset. */
+ *  script auto-detection, words over several notes (+, +~, +*), AP/SP/raw phoneme tokens, and C-G-V glide onset. */
 import type { RenderLyric, RenderNote } from "../types.ts";
 import { symbolKind, type LoadedVoicebank, type PhonemeDictionary } from "../voicebank.ts";
-import { findPhoneme, mapPhonemeToVocab, phonemizeJapaneseSyllable } from "./ja.ts";
+import { findPhoneme, knownPhonemes, mapPhonemeToVocab, phonemizeJapaneseSyllable } from "./ja.ts";
 
 export interface NotePhonemes {
   noteIndex: number;
+  /** Empty for a note that only prolongs the one before it. */
   phonemes: string[];
   /** Whether each phoneme is a vowel. */
   vowels: boolean[];
@@ -14,6 +15,8 @@ export interface NotePhonemes {
   consonantCount: number;
   /** Resolved ISO 639-1 language tag for this note (e.g. "ja", "en", "zh", "ko"). */
   lang: string;
+  /** The lyric, if it could not be read. The note is silent then. */
+  unrecognized?: string;
 }
 
 export interface PhraseSequence {
@@ -86,7 +89,7 @@ function findEnglishPhoneme(ph: string, vocab: ReadonlyMap<string, number>): str
 }
 
 function stripPunctuation(text: string): string {
-  return text.replace(/[、。.,!?！？「」『』()（）"“”]+/g, "").trim();
+  return text.replace(/(?!['’-])[\p{P}\p{S}]/gu, "").trim();
 }
 
 function findEntry(dictionary: PhonemeDictionary | undefined, nfc: string): string[] | undefined {
@@ -170,7 +173,7 @@ export async function preparePhraseLanguages(
   await Promise.all([...needed].map((lang) => vb.ensureLanguageLoaded(lang)));
 }
 
-function phonemizeEnglishOov(word: string, vocab: ReadonlyMap<string, number>): string[] {
+function phonemizeEnglishOov(word: string, vocab: ReadonlyMap<string, number>): string[] | null {
   let s = word.toLowerCase().replace(/[^a-z]/g, "");
   if (s.length > 2 && s.endsWith("e") && !/[aeiou]e$/.test(s)) s = s.slice(0, -1);
   const raw: string[] = [];
@@ -187,79 +190,96 @@ function phonemizeEnglishOov(word: string, vocab: ReadonlyMap<string, number>): 
     }
     if (!matched) s = s.slice(1);
   }
-  return raw
-    .map((p) => findEnglishPhoneme(p, vocab) ?? mapPhonemeToVocab(p, vocab))
-    .filter((p): p is string => p !== null);
+  const found = raw.map((p) => findEnglishPhoneme(p, vocab) ?? mapPhonemeToVocab(p, vocab)).filter((p): p is string => p !== null);
+  return found.length > 0 && found.length === raw.length ? found : null;
 }
 
 function dictionaryFor(vb: LoadedVoicebank, lang: string): PhonemeDictionary {
   return vb.dictionariesByLang.get(lang) ?? vb.dictionariesByLang.get("default") ?? { entries: new Map(), symbols: new Map() };
 }
 
-function phonemizeForLanguage(
-  rawText: string,
-  lang: string,
-  prevVowel: string,
-  vb: LoadedVoicebank,
-): string[] {
-  const nfc = rawText.normalize("NFC").trim();
+function lyricText(lyric: RenderLyric | undefined): string {
+  return (lyric?.reading?.trim() || lyric?.surface?.trim() || "").normalize("NFC");
+}
+
+/** Phonemes of a lyric, or null if it is unknown. OpenUtau does not guess it then, but leaves the note silent and says so. */
+function phonemizeForLanguage(text: string, lang: string, vb: LoadedVoicebank): string[] | null {
   const vocab = vb.vocabs.dur.phonemeToId;
 
-  // OpenUtau slur / melisma markers (+~, +*, +, -, ー)
-  if (!nfc || nfc === "+~" || nfc === "+*" || nfc === "+" || nfc === "-" || nfc === "ー" || nfc === "_") {
-    return [prevVowel];
+  // Explicit breath / silence tokens
+  if (text === "AP" || text === "br" || text === "breath" || text === ".br") {
+    return [mapPhonemeToVocab("AP", vocab) ?? "SP"];
   }
-  // OpenUtau explicit breath / silence tokens
-  if (nfc === "AP" || nfc === "br" || nfc === "breath" || nfc === ".br") {
-    const ap = mapPhonemeToVocab("AP", vocab) ?? mapPhonemeToVocab("SP", vocab);
-    return ap ? [ap] : [prevVowel];
-  }
-  if (nfc === "SP" || nfc === "R" || nfc === ".sil") {
-    const sp = mapPhonemeToVocab("SP", vocab);
-    return sp ? [sp] : [prevVowel];
-  }
+  if (text === "SP" || text === "R" || text === ".sil") return ["SP"];
+
   // The dictionary of the language, or the untagged one if the language has none. They are never merged (OpenUtau LoadG2p).
   const dictionary = dictionaryFor(vb, lang);
-  const { entries } = dictionary;
-  const stripped = stripPunctuation(nfc);
-  const dictHit = findEntry(dictionary, nfc);
-
-  if (dictHit) {
-    // Like OpenUtau, phonemes that the duration model does not know are left out, not replaced by similar ones,
-    // and a word without any other is silent.
-    const mapped = dictHit
-      .map((p) => findPhoneme(p, vocab, lang))
-      .filter((p): p is string => p !== null);
-    return mapped.length > 0 ? mapped : ["SP"];
-  }
+  const entry = findEntry(dictionary, text);
+  if (entry) return knownPhonemes(entry, vocab, lang);
 
   // Like OpenUtau, a lyric that is phonemes itself, with or without the language prefix, counts only when the dictionary
   // does not have it.
-  const direct = nfc.split(/\s+/).map((p) => findPhoneme(p, vocab, lang));
-  if (direct.every((p): p is string => p !== null)) return direct;
+  const direct = knownPhonemes(text.split(/\s+/), vocab, lang);
+  if (direct) return direct;
 
-  if (lang === "ja") {
-    return phonemizeJapaneseSyllable(nfc, prevVowel, entries, vocab);
-  }
-  if (lang === "en") {
-    const oov = phonemizeEnglishOov(stripped, vocab);
-    if (oov.length > 0) return oov;
-  }
-  // Generic fallback: try character/grapheme lookup in the dictionary, then Japanese fallback
-  if (stripped.length > 1) {
-    const pieces: string[] = [];
-    let known = false;
-    for (const ch of stripped) {
-      const hit = entries.get(ch) ?? entries.get(ch.toLowerCase());
-      for (const p of hit ?? []) {
-        known = true;
-        const m = findPhoneme(p, vocab, lang);
-        if (m) pieces.push(m);
-      }
+  // In place of the romanization and the G2P that OpenUtau has for these languages.
+  if (lang === "ja") return phonemizeJapaneseSyllable(text, dictionary.entries, vocab);
+  if (lang === "en") return phonemizeEnglishOov(text, vocab);
+  return null;
+}
+
+/** Phonemes of each note. A word goes over the notes that follow it with `+` (the next syllable), or with `+~`, `+*`, `ー`
+ *  or a melisma (the same vowel), as in OpenUtau DiffSingerBasePhonemizer.ProcessWord. */
+function phonemizeNotes(notes: RenderNote[], forcedLang: string, vb: LoadedVoicebank): NotePhonemes[] {
+  const out: NotePhonemes[] = [];
+  for (let i = 0; i < notes.length; ) {
+    const head = notes[i].lyric;
+    const text = lyricText(head);
+    const lang = resolveNoteLanguage(head, forcedLang, vb);
+
+    // The notes of the word that sing a syllable. The others prolong the one before them.
+    const singers = [i];
+    let next = i + 1;
+    for (; next < notes.length; next++) {
+      const { lyric, start } = notes[next];
+      const mark = lyricText(lyric);
+      const prolongs = (lyric?.index ?? 0) > 0 || /^\+[~*]/.test(mark) || stripPunctuation(mark) === "ー";
+      if (!prolongs && !mark.startsWith("+")) break;
+      if (!prolongs && start > notes[next - 1].start) singers.push(next);
     }
-    if (known) return pieces.length > 0 ? pieces : ["SP"];
+
+    // A note without a lyric sings "a".
+    let phonemes = phonemizeForLanguage(text || "a", lang, vb);
+    const unrecognized = phonemes ? undefined : text;
+    phonemes ??= ["SP"];
+    const kindOf = (p: string) => symbolKind(dictionaryFor(vb, lang), p);
+    // A melisma whose first note is in the phrase before goes on with its vowel.
+    if ((head?.index ?? 0) > 0) phonemes = phonemes.slice(Math.max(0, phonemes.findLastIndex((p) => kindOf(p) === "vowel")));
+
+    // Each syllable starts its note with the vowel, or with the glide in Consonant-Glide-Vowel (e.g. k-y-a).
+    const kinds = phonemes.map(kindOf);
+    const onsets = kinds.flatMap((k, p) =>
+      k !== "vowel" ? [] : [p >= 2 && kinds[p - 1] === "glide" && kinds[p - 2] !== "vowel" ? p - 1 : p],
+    );
+    if (onsets.length === 0) onsets.push(0);
+
+    for (let n = i; n < next; n++) {
+      const s = singers.indexOf(n);
+      const from = s === 0 ? 0 : (onsets[s] ?? phonemes.length);
+      const to = s === singers.length - 1 ? phonemes.length : (onsets[s + 1] ?? phonemes.length);
+      const sung = s < 0 ? [] : phonemes.slice(from, to);
+      out.push({
+        noteIndex: n,
+        phonemes: sung,
+        vowels: sung.map((p) => kindOf(p) === "vowel"),
+        consonantCount: s === 0 ? onsets[0] : 0,
+        lang,
+        ...(n === i && unrecognized !== undefined ? { unrecognized } : {}),
+      });
+    }
+    i = next;
   }
-  return phonemizeJapaneseSyllable(nfc, prevVowel, entries, vocab);
+  return out;
 }
 
 export function buildPhraseSequence(
@@ -272,39 +292,7 @@ export function buildPhraseSequence(
   const vocab = vb.vocabs.dur.phonemeToId;
   const spToken = findPhoneme("SP", vocab) ?? "SP";
 
-  const notePhonemes: NotePhonemes[] = [];
-  let prevVowel = mapPhonemeToVocab("a", vocab) ?? spToken;
-
-  for (let i = 0; i < notes.length; i++) {
-    const n = notes[i];
-    const lyric = n.lyric;
-    const lang = resolveNoteLanguage(lyric, forcedLang, vb);
-    let phs: string[];
-    const rawText = lyric?.reading?.trim() || lyric?.surface?.trim() || "";
-    const isSlur = (lyric && lyric.index > 0) || rawText === "+~" || rawText === "+*" || rawText === "+";
-    if (isSlur) {
-      phs = [prevVowel];
-    } else {
-      phs = phonemizeForLanguage(rawText || "a", lang, prevVowel, vb);
-    }
-    // OpenUtau DiffSingerBasePhonemizer.ProcessWord:
-    // Nucleus vowel starts the note's timespan, except in Consonant-Glide-Vowel (e.g. k-y-a),
-    // where the glide phoneme is the first phoneme inside the note's timespan.
-    const kinds = phs.map((p) => symbolKind(dictionaryFor(vb, lang), p));
-    let consonantCount = 0;
-    const firstVowel = kinds.indexOf("vowel");
-    if (firstVowel > 0) {
-      if (firstVowel >= 2 && kinds[firstVowel - 1] === "glide" && kinds[firstVowel - 2] !== "vowel") {
-        consonantCount = firstVowel - 1;
-      } else {
-        consonantCount = firstVowel;
-      }
-    }
-    const lastVowelIdx = kinds.lastIndexOf("vowel");
-    // A breath or rest continues too: SP and AP are vowels.
-    if (lastVowelIdx >= 0) prevVowel = phs[lastVowelIdx];
-    notePhonemes.push({ noteIndex: i, phonemes: phs, vowels: kinds.map((k) => k === "vowel"), consonantCount, lang });
-  }
+  const notePhonemes = phonemizeNotes(notes, forcedLang, vb);
 
   interface DurWord {
     tokens: string[];
@@ -338,6 +326,11 @@ export function buildPhraseSequence(
     const startSec = n.start / sampleRate;
     const endSec = n.end / sampleRate;
     const { phonemes: phs, consonantCount } = notePhonemes[i];
+    if (phs.length === 0) {
+      const prev = words[words.length - 1];
+      prev.endSec = Math.max(prev.endSec, endSec);
+      continue;
+    }
 
     // If there was a rest gap after the previous note, create a rest word before note i so note i's consonants attach to it.
     if (i > 0) {

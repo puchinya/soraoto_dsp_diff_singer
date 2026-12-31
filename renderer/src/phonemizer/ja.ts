@@ -111,16 +111,21 @@ export function katakanaToHiragana(text: string): string {
   return out;
 }
 
-/** Strips trailing punctuation while keeping kana, ASCII letters, digits, and prolonged mark. */
+/** Leaves only letters and digits. The prolonged mark is a letter. */
 function cleanLyric(raw: string): string {
   return katakanaToHiragana(raw)
-    .replace(/[、。.,!?！？「」『』()（）\s]+/g, "")
-    .trim();
+    .replace(/[\p{P}\p{S}\s]+/gu, "");
 }
 
 /** The phoneme as the voicebank writes it: bare, or with the prefix of a multilingual one. */
 export function findPhoneme(ph: string, vocab: ReadonlyMap<string, number>, lang = "ja"): string | null {
   return [ph, `${lang}/${ph}`, ...(lang === "ja" ? [`jp/${ph}`] : [])].find((name) => vocab.has(name)) ?? null;
+}
+
+/** Phonemes of a dictionary entry or of a lyric, or null if the voicebank lacks one of them. OpenUtau does not sing such a note. */
+export function knownPhonemes(phonemes: string[], vocab: ReadonlyMap<string, number>, lang: string): string[] | null {
+  const found = phonemes.map((p) => findPhoneme(p, vocab, lang)).filter((p): p is string => p !== null);
+  return found.length > 0 && found.length === phonemes.length ? found : null;
 }
 
 /** Like findPhoneme, but falls back to a similar phoneme. Only for the built-in kana and romaji tables. */
@@ -132,26 +137,17 @@ export function mapPhonemeToVocab(ph: string, vocab: ReadonlyMap<string, number>
   return null;
 }
 
+/** Phonemes of a Japanese lyric, or null if a part of it is unknown. */
 export function phonemizeJapaneseSyllable(
   rawText: string,
-  prevVowel: string,
   dictionary: ReadonlyMap<string, string[]>,
   vocab: ReadonlyMap<string, number>,
-): string[] {
+): string[] | null {
   const cleaned = cleanLyric(rawText);
-  if (!cleaned || cleaned === "-" || cleaned === "ー" || cleaned === "_") {
-    return [mapPhonemeToVocab(prevVowel, vocab) ?? mapPhonemeToVocab("a", vocab) ?? "SP"];
-  }
-  if (cleaned === "br" || cleaned === "breath" || cleaned === "AP") {
-    const ap = mapPhonemeToVocab("AP", vocab) ?? mapPhonemeToVocab("SP", vocab);
-    return ap ? [ap] : [];
-  }
-
   // 1. Direct dictionary lookup (both original NFC and hiragana-normalized)
   const dictHit = dictionary.get(rawText.normalize("NFC")) ?? dictionary.get(cleaned) ?? dictionary.get(cleaned.toLowerCase());
   if (dictHit) {
-    const mapped = dictHit.map((p) => findPhoneme(p, vocab)).filter((p): p is string => p !== null);
-    return mapped.length > 0 ? mapped : ["SP"];
+    return knownPhonemes(dictHit, vocab, "ja");
   }
 
   // 2. Direct kana table lookup
@@ -169,34 +165,27 @@ export function phonemizeJapaneseSyllable(
     if (mapped.length > 0) return mapped;
   }
 
-  // 4. Multi-character greedy decomposition (e.g., if a syllable has attached っ or trailing ん/ー)
+  // 4. Several kana on one note, such as the reading きょう. Every one of them has to be known.
   const out: string[] = [];
-  let i = 0;
-  let lastVowel = prevVowel;
-  let known = false;
-  while (i < cleaned.length) {
-    if (cleaned[i] === "ー") {
+  let lastVowel: string | null = null;
+  for (let i = 0; i < cleaned.length; ) {
+    if (cleaned[i] === "ー" && lastVowel) {
       out.push(lastVowel);
       i++;
       continue;
     }
     const two = cleaned.slice(i, i + 2);
-    const one = cleaned[i];
-    const length = dictionary.has(two) || KANA_TABLE[two] ? two.length : 1;
-    const piece = length === 1 ? one : two;
+    const piece = dictionary.has(two) || KANA_TABLE[two] ? two : cleaned[i];
     const entry = dictionary.get(piece);
-    for (const p of entry ?? KANA_TABLE[piece] ?? []) {
-      known = true;
-      // Similar phonemes stand in only for those of the built-in table.
-      const m = entry ? findPhoneme(p, vocab) : mapPhonemeToVocab(p, vocab);
-      if (!m) continue;
-      out.push(m);
-      if (/(?:^|\/)[aiueoN]$/.test(p)) lastVowel = m;
-    }
-    i += length;
+    // Similar phonemes stand in only for those of the built-in table.
+    const phonemes = entry
+      ? knownPhonemes(entry, vocab, "ja")
+      : KANA_TABLE[piece]?.map((p) => mapPhonemeToVocab(p, vocab)).filter((p): p is string => p !== null);
+    if (!phonemes) return null;
+    out.push(...phonemes);
+    lastVowel = phonemes.findLast((p) => /(?:^|\/)[aiueoN]$/.test(p)) ?? lastVowel;
+    i += piece.length;
   }
-
-  if (out.length > 0) return out;
-  if (known) return ["SP"];
-  return [mapPhonemeToVocab("a", vocab) ?? "SP"];
+  if (cleaned === "") return null;
+  return out.length > 0 ? out : ["SP"];
 }

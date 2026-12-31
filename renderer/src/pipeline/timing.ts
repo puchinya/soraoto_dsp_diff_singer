@@ -118,20 +118,24 @@ export function resolveTiming(
     const tokenIndices = tokensByNote[noteIdx];
     const div = tokenIndices.length;
     if (div === 0) continue;
+    // The notes that only prolong this one, and the next one that sings.
+    let next = noteIdx + 1;
+    let noteEnd = note.end;
+    for (; next < notes.length && tokensByNote[next].length === 0; next++) noteEnd = Math.max(noteEnd, notes[next].end);
     const consCount = seq.notePhonemes[noteIdx].consonantCount;
     // Consonants precede the note's nominal start. The other phonemes follow it with their own durations.
     const by = (i: number) => note.phonemes.find((p) => p.index === i)?.offset ?? 0;
     const durs = tokenIndices.map((t) => predictedDurSec[t] * sampleRate);
     const sum = (from: number, to: number) => durs.slice(from, to).reduce((a, b) => a + b, 0);
     // The word of a note that starts together with the next one has no time of its own: fill the note instead.
-    const together = notes[noteIdx + 1]?.start === note.start;
-    const scale = together ? (note.end - note.start) / Math.max(1e-6, sum(consCount, div)) : 1;
+    const together = notes[next]?.start === note.start;
+    const scale = together ? (noteEnd - note.start) / Math.max(1e-6, sum(consCount, div)) : 1;
     let pos = note.start - sum(0, consCount);
     for (let k = 0; k < div; k++) {
       if (k === consCount) pos = note.start;
       const baseStart = Math.round(pos);
       pos += durs[k] * (k < consCount ? 1 : scale);
-      const baseEnd = k === div - 1 ? Math.max(baseStart + 1, note.end) : Math.round(pos);
+      const baseEnd = k === div - 1 ? Math.max(baseStart + 1, noteEnd) : Math.round(pos);
       placed.push({
         tokenIdx: tokenIndices[k],
         note: noteIdx,
@@ -300,6 +304,8 @@ export function resolveTiming(
     for (let i = 0; i < notes.length; i++) {
       const n = notes[i];
       const nStartSec = Math.max(prevEndSec, n.start / sampleRate);
+      // A held vowel goes on over a gap before the note that prolongs it.
+      if (i > 0 && seq.notePhonemes[i].phonemes.length === 0) rawNoteSegs.at(-1)!.endSec = prevEndSec = nStartSec;
       const nEndSec = Math.max(nStartSec + 1 / frameHz, n.end / sampleRate);
       if (nStartSec - prevEndSec >= 1 / frameHz) {
         rawNoteSegs.push({ endSec: nStartSec, midi: n.pitch, rest: 1 });
@@ -364,7 +370,8 @@ export function resolveTiming(
   const phonemes: Phoneme[] = placed.map((p) => ({
     note: p.note,
     index: p.index,
-    phoneme: p.phoneme,
+    // The name is the only way to tell the user about a lyric without failing the whole phrase (§31.16).
+    phoneme: seq.notePhonemes[p.note].unrecognized === undefined ? p.phoneme : `?${seq.notePhonemes[p.note].unrecognized}`,
     start: p.start,
     end: p.end,
     base_start: p.baseStart,
