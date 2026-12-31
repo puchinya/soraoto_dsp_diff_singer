@@ -1,5 +1,5 @@
 /** Parameter lane sampling and frame-level F0 / pitch_curve construction. */
-import { EXPRESSION_PITCH, type RenderNote, type RenderParameterLane } from "../types.ts";
+import { EXPRESSION_PITCH, type Phoneme, type RenderNote, type RenderParameterLane } from "../types.ts";
 
 /** Returns the first constant value of a step/enum parameter lane, or `fallback`. */
 export function constantParam(lanes: RenderParameterLane[], id: number, fallback: number): number {
@@ -117,16 +117,38 @@ export function midiToHz(midi: Float32Array): Float32Array {
 }
 
 /** OpenUtau DiffSingerRenderer GENC scaling (±1.0 = ±12 semitones mapped onto random_pitch_shifting.range).
- *  Positive gender sounds brighter (range[1]), negative gender sounds deeper (range[0]). */
+ *  Positive gender shifts the formants down (range[0]), which sounds deeper, and negative gender up (range[1]). */
 export function scaleOpenUtauGender(gender: number, keyShiftRange: readonly [number, number]): number {
-  const [negRange, posRange] = keyShiftRange;
-  if (gender > 0) {
-    return posRange === 0 ? 0 : gender * (12 / posRange);
-  }
-  if (gender < 0) {
-    return negRange === 0 ? 0 : gender * (-12 / negRange);
-  }
+  const [down, up] = keyShiftRange;
+  if (gender > 0) return down === 0 ? 0 : gender * (12 / down);
+  if (gender < 0) return up === 0 ? 0 : -gender * (12 / up);
   return 0;
+}
+
+/** Loudness of a note without marks (mf, soraotoDSL §8), at which the voice keeps its level. */
+const NORMAL_LOUDNESS = 0.65;
+const LOUDNESS_RAMP_SEC = 0.02;
+
+/** Scales the sound to the loudness of each note, from its first phoneme on. OpenUtau does the same to the finished sound with DYN. */
+export function applyNoteLoudness(audio: Float32Array, notes: RenderNote[], phonemes: Phoneme[], lead: number, sampleRate: number): void {
+  const steps = notes
+    .map((n, i) => ({ at: (phonemes.find((p) => p.note === i)?.start ?? n.start) + lead, gain: n.velocity / NORMAL_LOUDNESS }))
+    .sort((a, b) => a.at - b.at);
+  if (steps.every((s) => s.gain === 1)) return;
+  const ramp = LOUDNESS_RAMP_SEC * sampleRate;
+  let next = 0;
+  let from = steps[0].gain;
+  let to = from;
+  let since = 0;
+  for (let i = 0; i < audio.length; i++) {
+    const gain = from + (to - from) * Math.min(1, (i - since) / ramp);
+    for (; next < steps.length && steps[next].at <= i; next++) {
+      from = gain;
+      to = steps[next].gain;
+      since = i;
+    }
+    audio[i] *= gain;
+  }
 }
 
 function linearF(x0: number, x1: number, y0: number, y1: number, x: number): number {

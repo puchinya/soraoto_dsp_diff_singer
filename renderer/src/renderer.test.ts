@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { deflateRawSync } from "node:zlib";
 import { buildPhraseSequence, endFrame, preparePhraseLanguages } from "./phonemizer/index.ts";
 import { katakanaToHiragana, phonemizeJapaneseSyllable } from "./phonemizer/ja.ts";
-import { buildBasePitchMidi, resamplePaddedCurve, sampleParamFrames, scaleOpenUtauGender } from "./pipeline/curves.ts";
+import { applyNoteLoudness, buildBasePitchMidi, resamplePaddedCurve, sampleParamFrames, scaleOpenUtauGender } from "./pipeline/curves.ts";
 import { legacySpeedupForSteps, synthesizePhrase, type VoicebankSessions } from "./pipeline/synth.ts";
 import { alignPredictedDurations, defaultTokenDurations, resolveTiming } from "./pipeline/timing.ts";
 import { resampleAudio } from "./resample.ts";
@@ -115,10 +115,10 @@ describe("Japanese phonemizer & timing", () => {
 
   it("converts katakana, hiragana, romaji, and special tokens", () => {
     expect(katakanaToHiragana("サクラ")).toBe("さくら");
-    expect(phonemizeJapaneseSyllable("サ", "a", dict, vocab)).toEqual(["s", "a"]);
-    expect(phonemizeJapaneseSyllable("し", "a", dict, vocab)).toEqual(["sh", "i"]);
-    expect(phonemizeJapaneseSyllable("ん", "a", dict, vocab)).toEqual(["N"]);
-    expect(phonemizeJapaneseSyllable("ー", "i", dict, vocab)).toEqual(["i"]);
+    expect(phonemizeJapaneseSyllable("サ", dict, vocab)).toEqual(["s", "a"]);
+    expect(phonemizeJapaneseSyllable("し", dict, vocab)).toEqual(["sh", "i"]);
+    expect(phonemizeJapaneseSyllable("ん", dict, vocab)).toEqual(["N"]);
+    expect(phonemizeJapaneseSyllable("きー", dict, vocab)).toEqual(["k", "i", "i"]);
   });
 
   it("preserves §31.16 phoneme timing invariants with phoneme_offsets", async () => {
@@ -151,23 +151,22 @@ describe("Japanese phonemizer & timing", () => {
       },
     ];
     const seq = buildPhraseSequence(notes, sr, vb.config.frameHz, vb);
-    // Second note is melisma -> vowel only ["a"]
+    // The second note is a melisma: it prolongs the vowel of the first, and has no phoneme of its own.
     expect(seq.notePhonemes[0].phonemes).toEqual(["s", "a"]);
-    expect(seq.notePhonemes[1].phonemes).toEqual(["a"]);
+    expect(seq.notePhonemes[1].phonemes).toEqual([]);
 
     const durs = defaultTokenDurations(seq);
     const resolved = resolveTiming(notes, seq, durs, sr, vb.config.frameHz, 48000);
 
     expect(resolved.leadSamples).toBeGreaterThan(0);
-    expect(resolved.phonemes.length).toBe(3);
+    expect(resolved.phonemes.length).toBe(2);
     // Check soraoto_dsl phonemesOf invariants
-    const [sPh, a1Ph, a2Ph] = resolved.phonemes;
+    const [sPh, aPh] = resolved.phonemes;
     expect(sPh.start).toBeLessThan(sPh.base_start); // negative offset moved 's' earlier
-    expect(a1Ph.start).toBeGreaterThan(a1Ph.base_start); // positive offset moved 'a' later
-    expect(sPh.end).toBe(a1Ph.start); // adjacent boundary moved together
+    expect(aPh.start).toBeGreaterThan(aPh.base_start); // positive offset moved 'a' later
+    expect(sPh.end).toBe(aPh.start); // adjacent boundary moved together
     expect(sPh.start).toBeGreaterThanOrEqual(-resolved.leadSamples);
-    expect(a1Ph.end).toBeLessThanOrEqual(a2Ph.start);
-    expect(a2Ph.end).toBeGreaterThan(a2Ph.start);
+    expect(aPh.end).toBe(48000);
   });
 
   it("prunes collapsed inter-note SP on gated notes and keeps zero cumulative frame drift", async () => {
@@ -388,10 +387,10 @@ describe("curves, RNG, resampler, and WebGPU guard", () => {
   });
 
   it("supports OpenUtau gender scaling, per-module resamplePaddedCurve, multilingual dictionaries, and +~/AP tokens", async () => {
-    // OpenUtau GENC scaling (range [-12, 5])
-    expect(scaleOpenUtauGender(1.0, [-12, 5])).toBeCloseTo(2.4, 5);
-    expect(scaleOpenUtauGender(-1.0, [-12, 5])).toBeCloseTo(-1.0, 5);
-    expect(scaleOpenUtauGender(-0.5, [0, 5])).toBe(0);
+    // OpenUtau GENC scaling (range [-12, 5]): positive shifts down
+    expect(scaleOpenUtauGender(1.0, [-12, 5])).toBeCloseTo(-1.0, 5);
+    expect(scaleOpenUtauGender(-1.0, [-12, 5])).toBeCloseTo(2.4, 5);
+    expect(scaleOpenUtauGender(0.5, [0, 5])).toBe(0);
 
     // ResamplePaddedCurve preserves head, body, and tail separately across different frame rates
     const src = new Float32Array(26); // head 8 + body 10 + tail 8
@@ -466,9 +465,9 @@ describe("curves, RNG, resampler, and WebGPU guard", () => {
     const seq = buildPhraseSequence(notes, 48000, vb.config.durFrameHz, vb, "auto");
     expect(seq.notePhonemes[0].lang).toBe("en");
     expect(seq.notePhonemes[0].phonemes).toEqual(["en/hh", "en/eh", "en/l", "en/ow"]);
-    expect(seq.notePhonemes[1].phonemes).toEqual(["en/ow"]); // +~ slur extends last vowel
+    expect(seq.notePhonemes[1].phonemes).toEqual([]); // +~ prolongs the vowel
     expect(seq.notePhonemes[2].phonemes).toEqual(["AP"]); // br -> AP breath
-    expect(Array.from(encodeTokens(seq.tokens, vb, "dur").languageIds)).toEqual([0n, 3n, 3n, 3n, 3n, 3n, 0n]);
+    expect(Array.from(encodeTokens(seq.tokens, vb, "dur").languageIds)).toEqual([0n, 3n, 3n, 3n, 3n, 0n]);
   });
 });
 
@@ -761,14 +760,16 @@ describe("voicebank handling that matches OpenUtau", () => {
         "  - { symbol: N, type: vowel }",
         "  - { symbol: 9, type: vowel }",
         "entries:",
-        "  - { grapheme: ka, phonemes: [N, k, r, a] }", // N is not in the table, r is not a symbol
+        "  - { grapheme: ka, phonemes: [k, r, a] }", // r is not a symbol
         "  - { grapheme: a, phonemes: [k, a] }",
         "  - { grapheme: keu, phonemes: [k, 9] }",
         "  - { grapheme: ん, phonemes: [N] }",
+        "  - { grapheme: kan, phonemes: [k, a, N] }", // N is not in the table
       ].join("\n"),
     });
-    const seq = buildPhraseSequence([note("ka", 0, 24000), note("a", 24000, 48000), note("keu", 48000, 72000), note("ん", 72000, 96000)], 48000, 86, vb);
-    expect(seq.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["k", "a"], ["k", "9"], ["SP"]]);
+    const seq = buildPhraseSequence([note("ka", 0, 24000), note("a", 24000, 48000), note("keu", 48000, 72000), note("ん", 72000, 96000), note("kan", 96000, 120000)], 48000, 86, vb);
+    expect(seq.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["k", "a"], ["k", "9"], ["SP"], ["SP"]]);
+    expect(seq.notePhonemes.map((n) => n.unrecognized)).toEqual([undefined, undefined, undefined, "ん", "kan"]);
     expect(seq.notePhonemes[2].consonantCount).toBe(1);
     // The same word in katakana, or with a prolonged vowel, gets no similar phoneme either.
     const variants = buildPhraseSequence([note("ン", 0, 24000), note("んー", 24000, 48000)], 48000, 86, vb);
@@ -783,10 +784,10 @@ describe("voicebank handling that matches OpenUtau", () => {
 
     const noCl = await load({});
     const geminate = buildPhraseSequence([note("っか", 0, 48000), note("っ", 48000, 60000), note("か", 60000, 72000, { index: 1 })], 48000, 86, noCl);
-    expect(geminate.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["SP"], ["SP"]]);
-    // A breath is held, not followed by the vowel before it, as OpenUtau gives a "+" note to the lyric that it extends.
+    expect(geminate.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["SP"], []]);
+    // A breath is held, as OpenUtau gives a "+" note to the lyric that it extends.
     const breath = buildPhraseSequence(["か", "br", "+", "+~"].map((w, i) => note(w, i * 24000, (i + 1) * 24000)), 48000, 86, noCl);
-    expect(breath.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["AP"], ["AP"], ["AP"]]);
+    expect(breath.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["AP"], [], []]);
     expect(geminate.notePhonemes[0].consonantCount).toBe(1);
   });
 
@@ -902,7 +903,7 @@ describe("voicebank handling that matches OpenUtau", () => {
       signal: new AbortController().signal,
       progress: () => {},
     });
-    return { fed, phonemes: rendered.phonemes };
+    return { fed, phonemes: rendered.phonemes, audio: rendered.audio, lead: rendered.lead };
   };
 
   const cat = () =>
@@ -1089,5 +1090,126 @@ describe("voicebank handling that matches OpenUtau", () => {
       expect(f0[0]).toBeCloseTo(hz(tone), 2); // before the note
       expect(new Set(fed.pitch.pitch)).toEqual(new Set([60]));
     }
+  });
+
+  const words = () =>
+    load({
+      "phonemes.txt": "SP\nAP\nh\ne\nl\no\nk\na\nt\ny\nbr\n",
+      "dsdur/dsdict.yaml":
+        "symbols:\n" +
+        [..."eoa"].map((s) => `  - { symbol: ${s}, type: vowel }\n`).join("") +
+        [..."hkt"].map((s) => `  - { symbol: ${s}, type: stop }\n`).join("") +
+        "  - { symbol: l, type: stop }\n  - { symbol: y, type: semivowel }\n" +
+        "entries:\n  - { grapheme: hello, phonemes: [h, e, l, o] }\n  - { grapheme: cat, phonemes: [k, a, t] }\n  - { grapheme: akya, phonemes: [a, k, y, a] }\n",
+    });
+  const row = (lyrics: string[], over: Record<number, object> = {}) => lyrics.map((w, i) => note(w, i * 24000, (i + 1) * 24000, { language: "en-US", ...over[i] }));
+
+  it("spreads a word over its notes by syllables with +, and prolongs the vowel with +~, +*, ー and a melisma", async () => {
+    const vb = await words();
+    const sung = (notes: RenderNote[]) => buildPhraseSequence(notes, 48000, vb.config.durFrameHz, vb).notePhonemes.map((n) => n.phonemes.join(" "));
+    // DiffSingerBasePhonemizer.ProcessWord. The consonants before the next vowel stay with the note before it.
+    expect(sung(row(["hello", "+"]))).toEqual(["h e l", "o"]);
+    expect(sung(row(["hello", "+~", "+", "+*"]))).toEqual(["h e l", "", "o", ""]);
+    expect(sung(row(["hello", "_", "+", "ー"], { 1: { surface: "hello", reading: "hello", index: 1 } }))).toEqual(["h e l", "", "o", ""]);
+    expect(sung(row(["akya", "+"]))).toEqual(["a k", "y a"]); // the glide starts the note
+    expect(sung(row(["cat", "+", "hello", "cat"]))).toEqual(["k a t", "", "h e l o", "k a t"]);
+
+    // The end of the word comes at the end of its last note, over the gap between them.
+    const cat = [note("cat", 0, 21600, { language: "en" }), note("+", 24000, 48000), note("cat", 48000, 72000, { language: "en" })];
+    const seq = buildPhraseSequence(cat, 48000, vb.config.durFrameHz, vb);
+    expect(seq.tokens).toEqual(["SP", "k", "a", "t", "k", "a", "t"]);
+    const t = resolveTiming(cat, seq, alignPredictedDurations(seq, [40, 6, 80, 10, 10, 95, 5], vb.config.durFrameHz), 48000, vb.config.frameHz, 72000);
+    expect(t.phonemes.map((p) => [p.note, p.index, p.phoneme])).toEqual([[0, 0, "k"], [0, 1, "a"], [0, 2, "t"], [2, 0, "k"], [2, 1, "a"], [2, 2, "t"]]);
+    expect([t.phonemes[2].start, t.phonemes[2].end, t.phonemes[3].end]).toEqual([38400, 43200, 48000]);
+    expect(t.tokens).toEqual(["SP", "k", "a", "t", "k", "a", "t", "SP"]);
+    expect(Array.from(t.noteRest)).toEqual([1, 0, 0, 0, 1]); // no rest within the word
+
+    // A phrase that starts within a melisma sings the vowel of its lyric. A + without a word has nothing to sing.
+    expect(sung(row(["cat"], { 0: { index: 1 } }))).toEqual(["a t"]);
+    const alone = buildPhraseSequence(row(["+", "cat"]), 48000, 86, vb).notePhonemes;
+    expect([alone[0].unrecognized, alone[1].phonemes]).toEqual(["+", ["k", "a", "t"]]);
+    // Every note of a chord has the same lyric, which is sung once, up to the end of the last note that holds it.
+    const en = { language: "en" };
+    const chord = [note("hello", 0, 24000, en), note("hello", 0, 24000, en), note("+", 24000, 48000), note("+", 24000, 48000), note("+~", 48000, 60000), note("+~", 48000, 72000)];
+    expect(sung(chord)).toEqual(["h e l", "", "o", "", "", ""]);
+    const cs = buildPhraseSequence(chord, 48000, vb.config.durFrameHz, vb);
+    const ct = resolveTiming(chord, cs, alignPredictedDurations(cs, [40, 6, 80, 20, 50], vb.config.durFrameHz), 48000, vb.config.frameHz, 72000);
+    expect(ct.phonemes.map((p) => [p.phoneme, p.end])).toEqual([["h", 0], ["e", 19200], ["l", 24000], ["o", 72000]]);
+    expect(Array.from(ct.noteRest)).toEqual([1, 0, 0, 0, 0, 1]);
+    // The word does not go on at the same time, either.
+    expect(sung([note("hello", 0, 24000, en), note("+", 0, 24000), note("+", 24000, 48000)])).toEqual(["h e l", "", "o"]);
+    // Two words that start together each have the whole time of their notes.
+    const both = [note("cat", 0, 48000, en), note("hello", 0, 24000, en), note("+~", 24000, 72000)];
+    const bs = buildPhraseSequence(both, 48000, vb.config.durFrameHz, vb);
+    const bt = resolveTiming(both, bs, alignPredictedDurations(bs, [40, 6, 90, 5, 5, 60, 10, 30], vb.config.durFrameHz), 48000, vb.config.frameHz, 72000);
+    expect(bt.phonemes.filter((p) => p.phoneme === "t" || p.phoneme === "o").map((p) => p.end)).toEqual([48000, 72000]);
+  });
+
+  it("keeps a note with an unknown lyric silent, and names the lyric", async () => {
+    const vb = await words();
+    const sing = (text: string, language: string) => {
+      const { phonemes, unrecognized } = buildPhraseSequence([note(text, 0, 24000, { language })], 48000, 86, vb).notePhonemes[0];
+      return unrecognized === undefined ? phonemes.join(" ") : `?${unrecognized}`;
+    };
+    for (const [text, language] of [["愛", "ja-JP"], ["かx", "ja-JP"], ["hello2", "zh-CN"], ["hat", "zh-CN"], ["123", "en-US"], ["-", "en-US"], ["ー", "ja-JP"], ["!", "ja-JP"]])
+      expect(sing(text, language)).toBe(`?${text}`);
+    // These are known: a sign after the lyric, several kana, the rules for English, phonemes, silence, and no lyric.
+    expect(["br、", "breath!", "AP。", "SP、", "R。", ".sil", "k♪"].map((w) => sing(w, "ja-JP"))).toEqual(["AP", "AP", "AP", "SP", "SP", "SP", "k"]);
+    expect(["か♪", "かーけ", "か〜。"].map((w) => sing(w, "ja-JP"))).toEqual(["k a", "k a a k e", "k a"]);
+    expect([sing("tat", "en-US"), sing("k a", "zh-CN"), sing("SP", "zh-CN"), sing("", "ja-JP")]).toEqual(["?tat", "k a", "SP", "a"]);
+
+    // An apostrophe and a hyphen belong to a word. Other signs do not.
+    const apostrophe = await load({ "phonemes.txt": "SP\nAP\na\nk\n", "dsdur/dsdict.yaml": "entries:\n  - { grapheme: k'a, phonemes: [k, a] }\n  - { grapheme: a-k, phonemes: [a, k] }\n" });
+    const signs = buildPhraseSequence(["“k'a”~", "a-k…"].map((w, i) => note(w, i * 24000, (i + 1) * 24000, { language: "zh" })), 48000, 86, apostrophe);
+    expect(signs.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["a", "k"]]);
+
+    const { fed, phonemes } = await runPhrase(vb, { acoustic: { inputs: ["tokens", "f0"], outputs: { mel: 0 } } }, row(["cat", "zzz", "cat"]));
+    expect(phonemes!.map((p) => p.phoneme)).toEqual(["k", "a", "t", "?zzz", "k", "a", "t"]);
+    expect(fed.acoustic.tokens[4]).toBe(0); // SP
+    // PaddedNoteTimeline: silence is a rest, with the pitch of the nearest notes, and so is a note that prolongs it.
+    const silent = row(["cat", "zzz", "+~", "cat"]);
+    [60, 79, 81, 62].forEach((p, i) => (silent[i].pitch = p));
+    const seq = buildPhraseSequence(silent, 48000, 86, vb);
+    const t = resolveTiming(silent, seq, defaultTokenDurations(seq), 48000, 86, 96000);
+    expect([Array.from(t.noteRest), Array.from(t.noteMidi)]).toEqual([[1, 0, 1, 1, 0, 1], [60, 60, 60, 62, 62, 62]]);
+  });
+
+  it("scales the finished sound to the loudness of each note", async () => {
+    const notes = row(["cat", "cat", "+~"]);
+    [0.65, 0.35, 1].forEach((v, i) => (notes[i].velocity = v));
+    const phonemes = [{ note: 0, start: -2400 }, { note: 1, start: 21600 }] as unknown as Parameters<typeof applyNoteLoudness>[2];
+    const audio = new Float32Array(74400).fill(0.5);
+    applyNoteLoudness(audio, notes, phonemes, 2400, 48000);
+    const gain = (at: number) => audio[at + 2400] / 0.5;
+    expect([gain(-2400), gain(21600), gain(21600 + 480), gain(21600 + 960), gain(47999), gain(48960), gain(71999)].map((g) => +g.toFixed(3))).toEqual([
+      1, 1, 0.769, 0.538, 0.538, 1.538, 1.538,
+    ]);
+    let jump = 0;
+    for (let i = 1; i < audio.length; i++) jump = Math.max(jump, Math.abs(audio[i] - audio[i - 1]));
+    expect(jump).toBeLessThan(0.001);
+
+    // A ramp that the next note interrupts goes on from where it is, and the order of the notes does not matter.
+    const short = [note("a", 480, 24000), note("a", 0, 480)];
+    [0.65, 1.3].forEach((v, i) => (short[i].velocity = v));
+    const base = { ...note("a", -9600, 0), velocity: 0.65 };
+    const ramped = new Float32Array(4800).fill(1);
+    applyNoteLoudness(ramped, [base, ...short], [], 960, 48000);
+    expect([ramped[960], ramped[1440], ramped[1920], ramped[2400]].map((g) => +g.toFixed(3))).toEqual([1, 1.5, 1.25, 1]);
+
+    // From the first sample on, and nothing changes without marks.
+    const vb = await words();
+    const models = { vocoder: { inputs: ["mel", "f0"], outputs: { waveform: Array.from({ length: 60000 }, () => 0.5) } } };
+    const sound = async (velocity: number) => (await runPhrase(vb, models, [{ ...notes[0], velocity }])).audio[0];
+    const [normal, soft] = [await sound(0.65), await sound(0.325)];
+    expect([normal[30000], soft[30000], soft[100] / normal[100]].map((x) => +x.toFixed(3))).toEqual([0.5, 0.25, 0.5]);
+    // The change comes with the note, whose place in the sound is after the lead. The noise stays as it is.
+    const noisy = { ...models, acoustic: { inputs: ["f0", "noise", "gender"], outputs: { mel: 0 } } };
+    const two = (velocity: number) => [{ ...note("a", 0, 24000), velocity: 0.65 }, { ...note("a", 24000, 48000), velocity }];
+    const loud = await runPhrase(vb, noisy, two(1.3), { GENDER: 1 });
+    const even = await runPhrase(vb, noisy, two(0.65), { GENDER: 1 });
+    expect(loud.audio[0].findIndex((x, i) => Math.abs(x - even.audio[0][i]) > 1e-4) - 24000 - loud.lead).toBeLessThan(3);
+    expect(loud.audio[0].findIndex((x, i) => Math.abs(x - even.audio[0][i]) > 1e-4)).toBeGreaterThanOrEqual(24000 + loud.lead);
+    expect(loud.fed.acoustic.noise.every((x, i) => x === even.fed.acoustic.noise[i])).toBe(true);
+    expect(loud.fed.acoustic.gender[0]).toBeLessThan(0); // GENC: positive shifts the formants down
   });
 });

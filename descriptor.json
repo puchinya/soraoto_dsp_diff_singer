@@ -191,7 +191,7 @@
    "list": false,
    "function": null,
    "display_precision": null,
-   "description": "Shifts vocal formant character; negative values sound deeper and positive values sound brighter."
+   "description": "Shifts vocal formant character; positive values sound deeper and negative values sound brighter, as OpenUtau GENC."
   },
   {
    "id": 3,
