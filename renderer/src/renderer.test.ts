@@ -1143,6 +1143,34 @@ describe("voicebank handling that matches OpenUtau", () => {
     const bs = buildPhraseSequence(both, 48000, vb.config.durFrameHz, vb);
     const bt = resolveTiming(both, bs, alignPredictedDurations(bs, [40, 6, 90, 5, 5, 60, 10, 30], vb.config.durFrameHz), 48000, vb.config.frameHz, 72000);
     expect(bt.phonemes.filter((p) => p.phoneme === "t" || p.phoneme === "o").map((p) => p.end)).toEqual([48000, 72000]);
+
+    const place = (notes: RenderNote[], frames: number[]) => {
+      const s = buildPhraseSequence(notes, 48000, vb.config.durFrameHz, vb);
+      return resolveTiming(notes, s, alignPredictedDurations(s, frames, vb.config.durFrameHz), 48000, vb.config.frameHz, notes.at(-1)!.end).phonemes;
+    };
+    // A chord lasts as long as its longest note, whichever that is, and leaves room for the consonant of the next word.
+    const ends = (a: number, b: number) => place([note("cat", 0, a, en), note("cat", 0, b, en)], [40, 6, 95, 5]).at(-1)!.end;
+    expect([ends(48000, 24000), ends(24000, 48000)]).toEqual([48000, 48000]);
+    const last = place([note("cat", 0, 24000, en), note("cat", 0, 24000, en), note("cat", 24000, 48000, en)], [40, 6, 80, 10, 10, 95, 5])[2];
+    expect([last.start, last.end]).toEqual([19200, 21600]);
+    // The same for a chord that starts together with another word.
+    const wide = place([note("cat", 0, 24000, en), note("cat", 0, 48000, en), note("hello", 0, 48000, en)], [40, 6, 90, 10, 5, 60, 10, 30]);
+    expect([wide[2].phoneme, wide[2].base_start, wide[2].end]).toEqual(["t", 43200, 48000]);
+    // Offsets on any note of the chord count. The first note goes before the others.
+    const moved = (...offsets: number[][]) => place(offsets.map((o) => ({ ...note("cat", 0, 48000, en), phonemes: o.map((offset, i) => ({ index: i + 1, offset })) })), [40, 6, 95, 5]).map((p) => p.start - p.base_start);
+    expect([moved([], [2400, 480]), moved([1200], [2400, 480])]).toEqual([[0, 2400, 480], [0, 1200, 480]]);
+    // Those of a note that prolongs the word do not: it has no phonemes to move.
+    const held = { ...note("+~", 24000, 48000), phonemes: [{ index: 1, offset: 2400 }] };
+    expect(place([note("cat", 0, 24000, en), held], [40, 6, 95, 5]).every((p) => p.start === p.base_start)).toBe(true);
+    // A lyric that another voice starts while the same one is held is not part of a chord.
+    const voices = [note("か", 0, 24000), note("に", 0, 24000), note("に", 24000, 48000, { index: 1 }), note("に", 24000, 48000)];
+    const kana = await load({ "phonemes.txt": "SP\nAP\na\ni\nk\nn\n" });
+    expect(buildPhraseSequence(voices, 48000, 86, kana).notePhonemes.map((n) => n.phonemes.join(" "))).toEqual(["k a", "n i", "", "n i"]);
+    // Nor do offsets on the held note move the word that another voice starts with it.
+    const other = [note("に", 0, 24000), note("か", 24000, 48000), note("に", 24000, 48000, { index: 1 })].map((n, i) => ({ ...n, phonemes: i === 2 ? [{ index: 1, offset: 4800 }] : [] }));
+    const os = buildPhraseSequence(other, 48000, 86, kana);
+    expect(resolveTiming(other, os, defaultTokenDurations(os), 48000, 86, 48000).phonemes.every((p) => p.start === p.base_start)).toBe(true);
+    expect(sung(row(["cat", "ー。"]))).toEqual(["k a t", ""]);
   });
 
   it("keeps a note with an unknown lyric silent, and names the lyric", async () => {
@@ -1172,6 +1200,10 @@ describe("voicebank handling that matches OpenUtau", () => {
     const seq = buildPhraseSequence(silent, 48000, 86, vb);
     const t = resolveTiming(silent, seq, defaultTokenDurations(seq), 48000, 86, 96000);
     expect([Array.from(t.noteRest), Array.from(t.noteMidi)]).toEqual([[1, 0, 1, 1, 0, 1], [60, 60, 60, 62, 62, 62]]);
+    expect(seq.notePhonemes.map((n) => n.unrecognized)).toEqual([undefined, "zzz", undefined, undefined]);
+    const quiet = row(["cat", "br", "cat", "k", "cat"]); // a breath, and a consonant alone
+    const qs = buildPhraseSequence(quiet, 48000, 86, vb);
+    expect(Array.from(resolveTiming(quiet, qs, defaultTokenDurations(qs), 48000, 86, 120000).noteRest)).toEqual([1, 0, 1, 0, 1, 0, 1]);
   });
 
   it("scales the finished sound to the loudness of each note", async () => {
@@ -1202,6 +1234,11 @@ describe("voicebank handling that matches OpenUtau", () => {
     const sound = async (velocity: number) => (await runPhrase(vb, models, [{ ...notes[0], velocity }])).audio[0];
     const [normal, soft] = [await sound(0.65), await sound(0.325)];
     expect([normal[30000], soft[30000], soft[100] / normal[100]].map((x) => +x.toFixed(3))).toEqual([0.5, 0.25, 0.5]);
+    // However far an offset goes, the sound stays within the limit of §31.16.
+    const long = { ...models, vocoder: { inputs: ["mel", "f0"], outputs: { waveform: new Array(33 * 48000).fill(0.5) } } };
+    const same = await load({ "dsconfig.yaml": "acoustic: acoustic.onnx\nsample_rate: 48000\n" }); // nothing to resample
+    const far = await runPhrase(same, long, [{ ...note("a", 0, 48000), phonemes: [{ index: 1, offset: 1e9 }] }]);
+    expect(far.audio[0].length).toBe(far.lead + 48000 + 30 * 48000);
     // The change comes with the note, whose place in the sound is after the lead. The noise stays as it is.
     const noisy = { ...models, acoustic: { inputs: ["f0", "noise", "gender"], outputs: { mel: 0 } } };
     const two = (velocity: number) => [{ ...note("a", 0, 24000), velocity: 0.65 }, { ...note("a", 24000, 48000), velocity }];

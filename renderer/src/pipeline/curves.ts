@@ -134,7 +134,6 @@ export function applyNoteLoudness(audio: Float32Array, notes: RenderNote[], phon
   const steps = notes
     .map((n, i) => ({ at: (phonemes.find((p) => p.note === i)?.start ?? n.start) + lead, gain: n.velocity / NORMAL_LOUDNESS }))
     .sort((a, b) => a.at - b.at);
-  if (steps.every((s) => s.gain === 1)) return;
   const ramp = LOUDNESS_RAMP_SEC * sampleRate;
   let next = 0;
   let from = steps[0].gain;
