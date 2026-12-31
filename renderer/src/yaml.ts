@@ -125,15 +125,61 @@ function findKeyColon(text: string): number {
   return -1;
 }
 
+/** Reads one line of a value that starts with a quote mark or bracket, and tells whether the value goes on. */
+function staysOpen(line: string, state: { quote: string | null; depth: number }): boolean {
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (state.quote) {
+      if (escapes(line, i, state.quote)) i++;
+      else if (ch === state.quote) state.quote = null;
+    } else if (opensQuote(line, i)) state.quote = ch;
+    else if (ch === "[" || ch === "{") state.depth++;
+    else if (ch === "]" || ch === "}") state.depth--;
+  }
+  return state.quote !== null || state.depth > 0;
+}
+
+/** Puts each value that spans several lines into the line where it starts. */
+function joinValues(lines: Line[]): Line[] {
+  const out: Line[] = [];
+  for (let i = 0; i < lines.length; ) {
+    let { indent, text } = lines[i++];
+    const dash = /^-\s+/.exec(text)?.[0].length ?? 0;
+    const body = text.slice(dash);
+    const colon = /^[[{]/.test(body) ? -1 : findKeyColon(body);
+    const start = dash + colon + 1;
+    const value = text.slice(start).trim();
+    // The lines of a value are further in than its key, or than the dash of a list item.
+    const parent = colon < 0 ? indent : indent + dash;
+    const goesOn = () => i < lines.length && lines[i].indent > parent;
+    if (/^[|>][-+\d]*$/.test(value)) {
+      const content: string[] = [];
+      while (goesOn()) content.push(lines[i++].text);
+      text = `${text.slice(0, start)} ${JSON.stringify(content.join(value[0] === "|" ? "\n" : " "))}`;
+    } else if (/^[[{"']/.test(value)) {
+      const state = { quote: null, depth: 0 };
+      for (let open = staysOpen(value, state); open && i < lines.length; i++) {
+        text += ` ${lines[i].text}`;
+        open = staysOpen(lines[i].text, state);
+      }
+    } else if (value && (dash > 0 || colon >= 0)) {
+      while (goesOn() && findKeyColon(lines[i].text) < 0) text += ` ${lines[i++].text}`;
+    }
+    out.push({ indent, text });
+  }
+  return out;
+}
+
 export function parseYaml(source: string, asText = false): YamlValue {
-  const lines: Line[] = [];
+  const rawLines: Line[] = [];
   for (const rawLine of source.split(/\r?\n/)) {
     const clean = stripComment(rawLine);
     const trimmed = clean.trimStart();
     if (!trimmed || trimmed === "---" || trimmed === "...") continue;
     const indent = clean.length - trimmed.length;
-    lines.push({ indent, text: trimmed });
+    rawLines.push({ indent, text: trimmed });
   }
+  const lines = joinValues(rawLines);
   if (!lines.length) return {};
 
   let idx = 0;
@@ -141,6 +187,10 @@ export function parseYaml(source: string, asText = false): YamlValue {
     const first = lines[idx];
     if (!first || first.indent < minIndent) return null;
     const baseIndent = first.indent;
+    if (minIndent > 0 && !/^-(?:\s|$)/.test(first.text) && (/^[[{]/.test(first.text) || findKeyColon(first.text) < 0)) {
+      idx++;
+      return parseScalar(first.text, asText); // a value below its key
+    }
 
     if (first.text === "-" || first.text.startsWith("- ")) {
       const arr: YamlValue[] = [];

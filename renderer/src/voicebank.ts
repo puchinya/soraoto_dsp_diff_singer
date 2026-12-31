@@ -425,8 +425,8 @@ export async function loadVoicebank(voicebankBlob: Blob, vocoderBlob?: Blob | nu
     const vocCfg = asObj(parseYaml(await archive.readText(path)));
     const yamlDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
     vocoderPath =
-      resolveRelative(archive, yamlDir, asStr(vocCfg.model) ?? "model.onnx") ??
-      findFirst(archive, [normalizePosix(`${yamlDir}/vocoder.onnx`)]) ??
+      resolveRelative(archive, yamlDir, asStr(vocCfg.model)) ??
+      findFirst(archive, ["model.onnx", "vocoder.onnx"].map((f) => normalizePosix(`${yamlDir}/${f}`)).filter((p) => p !== acousticPath)) ??
       // Any model will do in a folder of its own, but not beside the other models of the voicebank.
       (yamlDir && yamlDir !== rootDir ? firstOnnxIn(yamlDir) : null);
     if (!vocoderPath) return; // the settings belong to the missing model

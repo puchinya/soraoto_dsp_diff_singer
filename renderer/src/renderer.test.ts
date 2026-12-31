@@ -59,6 +59,12 @@ entries:
     phonemes: [s, a]
 `) as Record<string, unknown>;
     expect(cfg.sample_rate).toBe(44100);
+    // Values of several lines, as a YAML library reads them. The keys after them must not get lost.
+    const long = "a: |\n  x: 1\n  - y\nb: >-\n  p\n  q\nc: one\n  two\nd: [1,\n  {k: [2,\n 3]}\n]\ne: 'it''s\n  long'\nf:\n  [4]\ng:\n  five\nlist:\n- text: |\n    z\n  color: red\n- six\n  seven\nlast: 8\n";
+    expect(parseYaml(long)).toEqual({
+      a: "x: 1\n- y", b: "p q", c: "one two", d: [1, { k: [2, 3] }], e: "it's long", f: [4], g: "five",
+      list: [{ text: "z", color: "red" }, "six seven"], last: 8,
+    });
     expect(parseYaml("- {grapheme: 'it''s, ok', phonemes: [a]}\n- 'Rock''n #1: x'")).toEqual([{ grapheme: "it's, ok", phonemes: ["a"] }, "Rock'n #1: x"]);
     expect(parseYaml("- {grapheme: don't, phonemes: [d, 'n']} # it's a word\n- don't: x")).toEqual([{ grapheme: "don't", phonemes: ["d", "n"] }, { "don't": "x" }]);
     expect(cfg.use_breathiness_embed).toBe(true);
@@ -629,6 +635,8 @@ describe("voicebank handling that matches OpenUtau", () => {
     };
     expect(await selected({ "dsvocoder/vocoder.yaml": settings, "dsvocoder/extra.onnx": model, "dsvocoder/model.onnx": model })).toEqual(["dsvocoder/model.onnx", 256]);
     expect(await selected({ "vocoder.yaml": settings, "vocoder.onnx": model })).toEqual(["vocoder.onnx", 256]);
+    expect(await selected({ "dsconfig.yaml": "acoustic: model.onnx\n", "model.onnx": model, "vocoder.yaml": settings })).toEqual(["vocoder.onnx", 256]);
+    expect(await selected({ "dsconfig.yaml": "acoustic: model.onnx\n", "model.onnx": model, "dsvocoder/vocoder.yaml": settings, "dsvocoder/vocoder.onnx": model })).toEqual(["dsvocoder/vocoder.onnx", 256]);
     const nested = { "bank/dsconfig.yaml": "acoustic: acoustic.onnx\nvocoder: vocoder.yaml\n", "bank/acoustic.onnx": model, "bank/phonemes.txt": "SP\na\n", "bank/vocoder.yaml": settings };
     await expect(loadVoicebank(makeZip(Object.entries(nested).map(([path, body]) => ({ path, body }))))).rejects.toThrow(/No vocoder found/);
     expect(await selected({ "dsconfig.yaml": "acoustic: acoustic.onnx\nvocoder: nsf\n", "nsf/vocoder.yaml": settings, "nsf/nsf.onnx": model })).toEqual(["nsf/nsf.onnx", 256]);
