@@ -76,6 +76,22 @@ function findEnglishPhoneme(ph: string, vocab: ReadonlyMap<string, number>): str
   return findPhoneme(ph, vocab, "en") ?? findPhoneme(ph.toLowerCase(), vocab, "en") ?? findPhoneme(ph.toUpperCase(), vocab, "en");
 }
 
+function stripPunctuation(text: string): string {
+  return text.replace(/[、。.,!?！？「」『』()（）"“”]+/g, "").trim();
+}
+
+function findEntry(dictionary: PhonemeDictionary | undefined, nfc: string): string[] | undefined {
+  const stripped = stripPunctuation(nfc);
+  return dictionary?.entries.get(nfc) ?? dictionary?.entries.get(stripped) ?? dictionary?.entries.get(stripped.toLowerCase());
+}
+
+/** Text of a lyric that tells its language, and its primary language tag, or "" if the host does not know it ("und"). */
+function languageHints(lyric: RenderLyric | undefined): { text: string; tag: string } {
+  const text = stripPunctuation((lyric?.reading?.trim() || lyric?.surface?.trim() || "").normalize("NFC"));
+  const tag = lyric?.language?.trim().toLowerCase().split(/[-_]/)[0] ?? "";
+  return { text, tag: tag === "und" || tag === "auto" ? "" : tag };
+}
+
 /** Resolves the target ISO 639-1 language tag for a note from forced language, lyric tag, and script. */
 export function resolveNoteLanguage(
   lyric: RenderLyric | undefined,
@@ -85,7 +101,7 @@ export function resolveNoteLanguage(
   const forced = forcedLang.trim().toLowerCase();
   if (forced && forced !== "auto") return forced;
 
-  const text = (lyric?.reading?.trim() || lyric?.surface?.trim() || "").normalize("NFC");
+  const { text, tag } = languageHints(lyric);
   // Check explicit lyric.language primary tag (e.g. "en-US" -> "en", "zh-CN" -> "zh"),
   // unless text is Japanese kana (overrides default host tag when kana is entered).
   const hasKana = /[\u3040-\u30ff]/.test(text);
@@ -101,9 +117,8 @@ export function resolveNoteLanguage(
   if (hasArabic) return "ar";
   if (hasThai) return "th";
 
-  const tag = lyric?.language?.trim().toLowerCase().split(/[-_]/)[0] ?? "";
   // Every language can use the untagged dictionary, so with one the tag always counts.
-  if (tag && tag !== "auto" && (vb.dictPathByLang.has(tag) || vb.dictPathByLang.has("default") || vb.vocabs.dur.languages.has(tag) || tag === "ja")) {
+  if (tag && (vb.dictPathByLang.has(tag) || vb.dictPathByLang.has("default") || vb.vocabs.dur.languages.has(tag) || tag === "ja")) {
     // If host defaulted language to "ja" while the user typed an English word present in dsdict-en, prefer "en".
     if (tag === "ja" && /^[a-zA-Z'’-]+$/.test(text) && vb.dictPathByLang.has("en")) {
       const word = text.toLowerCase();
@@ -117,10 +132,7 @@ export function resolveNoteLanguage(
   if (hasCjk && vb.dictPathByLang.has("zh")) return "zh";
   if (/^[a-zA-Z'’-]+$/.test(text) && vb.dictPathByLang.has("en")) return "en";
   // Nothing tells the language: a word that only the untagged dictionary has is read with that one.
-  const has = (lang: string) => {
-    const entries = vb.dictionariesByLang.get(lang)?.entries;
-    return entries?.has(text) || entries?.has(text.toLowerCase());
-  };
+  const has = (lang: string) => findEntry(vb.dictionariesByLang.get(lang), text) !== undefined;
   return has("default") && !has("ja") ? "default" : "ja";
 }
 
@@ -136,9 +148,8 @@ export async function preparePhraseLanguages(
     needed.add(forced);
   } else {
     for (const n of notes) {
-      const text = (n.lyric?.reading?.trim() || n.lyric?.surface?.trim() || "").normalize("NFC");
-      const tag = n.lyric?.language?.trim().toLowerCase().split(/[-_]/)[0] ?? "";
-      if (tag && tag !== "auto" && vb.dictPathByLang.has(tag)) needed.add(tag);
+      const { text, tag } = languageHints(n.lyric);
+      if (tag && vb.dictPathByLang.has(tag)) needed.add(tag);
       if (/^[a-zA-Z'’-]+$/.test(text) && vb.dictPathByLang.has("en")) needed.add("en");
       if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text) && vb.dictPathByLang.has("ko")) needed.add("ko");
       if (/[\u4e00-\u9fff]/.test(text) && vb.dictPathByLang.has("zh")) needed.add("zh");
@@ -199,10 +210,10 @@ function phonemizeForLanguage(
     return sp ? [sp] : [prevVowel];
   }
   // The dictionary of the language, or the untagged one if the language has none. They are never merged (OpenUtau LoadG2p).
-  const { entries } = dictionaryFor(vb, lang);
-  const stripped = nfc.replace(/[、。.,!?！？「」『』()（）"“”]+/g, "").trim();
-  const lower = stripped.toLowerCase();
-  const dictHit = entries.get(nfc) ?? entries.get(stripped) ?? entries.get(lower);
+  const dictionary = dictionaryFor(vb, lang);
+  const { entries } = dictionary;
+  const stripped = stripPunctuation(nfc);
+  const dictHit = findEntry(dictionary, nfc);
 
   if (dictHit) {
     // Like OpenUtau, phonemes that the duration model does not know are left out, not replaced by similar ones,
@@ -222,7 +233,7 @@ function phonemizeForLanguage(
     return phonemizeJapaneseSyllable(nfc, prevVowel, entries, vocab);
   }
   if (lang === "en") {
-    const oov = phonemizeEnglishOov(lower, vocab);
+    const oov = phonemizeEnglishOov(stripped, vocab);
     if (oov.length > 0) return oov;
   }
   // Generic fallback: try character/grapheme lookup in the dictionary, then Japanese fallback

@@ -705,8 +705,15 @@ describe("voicebank handling that matches OpenUtau", () => {
     const tagged = [note("你", 0, 24000, { language: "zh-CN" }), note("ni", 24000, 48000, { language: "zh" })];
     expect(await sing({}, ...tagged)).toEqual([["k"], ["r"]]);
     expect(await sing({ "dsdur/dsdict-en.yaml": entry("ni", "a") }, ...tagged)).toEqual([["k"], ["r"]]);
-    // Without a tag, a word that only this dictionary has is found too.
-    expect(await sing({}, note("你", 0, 24000, { language: "" }), note("か", 24000, 48000))).toEqual([["k"], ["a"]]);
+    // "und" is what the host sends for a lyric without a language. The script tells it, whatever the punctuation; a word
+    // that only the untagged dictionary has is found too, but the Japanese one comes first.
+    const words = ["你。", "hello!", "愛", "ni"].map((w, i) => note(w, i * 24000, (i + 1) * 24000, { language: "und" }));
+    const untagged = {
+      "dsdur/dsdict.yaml": `${files["dsdur/dsdict.yaml"]}  - { grapheme: 愛, phonemes: [r] }\n  - { grapheme: hello, phonemes: [r] }\n`,
+      "dsdur/dsdict-ja.yaml": entry("愛", "a"),
+    };
+    expect(await sing(untagged, ...words)).toEqual([["k"], ["r"], ["a"], ["r"]]);
+    expect(await sing({ ...untagged, "dsdur/dsdict-en.yaml": entry("hello", "k") }, ...words.slice(0, 3))).toEqual([["k"], ["k"], ["a"]]);
   });
 
   it("uses the IDs of the model whose encoder runs", async () => {
