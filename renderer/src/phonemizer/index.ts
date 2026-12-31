@@ -2,8 +2,8 @@
  *  Supports Japanese + multilingual voicebank dictionaries (dsdict-<lang>.yaml / dictionary-<lang>.txt),
  *  script auto-detection, OpenUtau slurs (+~, +*), AP/SP/raw phoneme tokens, and C-G-V glide onset. */
 import type { RenderLyric, RenderNote } from "../types.ts";
-import type { LoadedVoicebank } from "../voicebank.ts";
-import { mapPhonemeToVocab, phonemizeJapaneseSyllable } from "./ja.ts";
+import { symbolKind, type LoadedVoicebank, type PhonemeDictionary } from "../voicebank.ts";
+import { findPhoneme, mapPhonemeToVocab, phonemizeJapaneseSyllable } from "./ja.ts";
 
 export interface NotePhonemes {
   noteIndex: number;
@@ -19,12 +19,6 @@ export interface PhraseSequence {
   notePhonemes: NotePhonemes[];
   /** Full token list including leading/inter-note SP rests (no trailing SP for OpenUtau dsdur). */
   tokens: string[];
-  /** Integer token IDs for acoustic ONNX `tokens` input. */
-  tokenIds: BigInt64Array;
-  /** Integer token IDs for dur/pitch/variance ONNX `tokens` input. */
-  varianceTokenIds: BigInt64Array;
-  /** Language IDs per token (`languages.json`, 0 for SP/AP/language-neutral tokens). */
-  languageIds: BigInt64Array;
   /** Which note index each token belongs to, or -1 for SP/AP rests. */
   tokenNote: Int32Array;
   /** Index of the phoneme within its note (0..k-1), or -1 for rests. */
@@ -46,7 +40,6 @@ export interface PhraseSequence {
 }
 
 const DEFAULT_PAD_SEC = 0.5;
-const NEUTRAL_TOKENS = new Set(["SP", "AP", "cl", "vf", "wh", "hh"]);
 
 /** Minimal English OOV grapheme-to-ARPAbet fallback when a word is absent from dsdict-en. */
 const EN_G2P_RULES: [RegExp, string[]][] = [
@@ -87,8 +80,7 @@ function mapPhonemeForLang(ph: string, lang: string, vocab: ReadonlyMap<string, 
   const upper = ph.toUpperCase();
   if (vocab.has(upper)) return upper;
   if (lang && vocab.has(`${lang}/${upper}`)) return `${lang}/${upper}`;
-  if (lang === "ja") return mapPhonemeToVocab(ph, vocab);
-  return null;
+  return lang === "ja" ? findPhoneme(ph, vocab) : null;
 }
 
 /** Resolves the target ISO 639-1 language tag for a note from forced language, lyric tag, and script. */
@@ -117,19 +109,19 @@ export function resolveNoteLanguage(
   if (hasThai) return "th";
 
   const tag = lyric?.language?.trim().toLowerCase().split(/[-_]/)[0] ?? "";
-  if (tag && tag !== "auto" && (vb.dictPathsByLang.has(tag) || vb.languages.has(tag) || tag === "ja")) {
+  if (tag && tag !== "auto" && (vb.dictPathByLang.has(tag) || vb.vocabs.dur.languages.has(tag) || tag === "ja")) {
     // If host defaulted language to "ja" while the user typed an English word present in dsdict-en, prefer "en".
-    if (tag === "ja" && /^[a-zA-Z'’-]+$/.test(text) && vb.dictPathsByLang.has("en")) {
-      const enDict = vb.dictionariesByLang.get("en");
-      if (enDict && enDict.has(text.toLowerCase()) && !vb.dictionary.has(text.toLowerCase())) {
+    if (tag === "ja" && /^[a-zA-Z'’-]+$/.test(text) && vb.dictPathByLang.has("en")) {
+      const word = text.toLowerCase();
+      if (vb.dictionariesByLang.get("en")?.entries.has(word) && !vb.dictionariesByLang.get("ja")?.entries.has(word)) {
         return "en";
       }
     }
     return tag;
   }
 
-  if (hasCjk) return vb.dictPathsByLang.has("zh") ? "zh" : "ja";
-  if (/^[a-zA-Z'’-]+$/.test(text) && vb.dictPathsByLang.has("en")) return "en";
+  if (hasCjk) return vb.dictPathByLang.has("zh") ? "zh" : "ja";
+  if (/^[a-zA-Z'’-]+$/.test(text) && vb.dictPathByLang.has("en")) return "en";
   return "ja";
 }
 
@@ -147,13 +139,13 @@ export async function preparePhraseLanguages(
     for (const n of notes) {
       const text = (n.lyric?.reading?.trim() || n.lyric?.surface?.trim() || "").normalize("NFC");
       const tag = n.lyric?.language?.trim().toLowerCase().split(/[-_]/)[0] ?? "";
-      if (tag && tag !== "auto" && vb.dictPathsByLang.has(tag)) needed.add(tag);
-      if (/^[a-zA-Z'’-]+$/.test(text) && vb.dictPathsByLang.has("en")) needed.add("en");
-      if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text) && vb.dictPathsByLang.has("ko")) needed.add("ko");
-      if (/[\u4e00-\u9fff]/.test(text) && vb.dictPathsByLang.has("zh")) needed.add("zh");
-      if (/[\u0400-\u04ff]/.test(text) && vb.dictPathsByLang.has("ru")) needed.add("ru");
-      if (/[\u0600-\u06ff]/.test(text) && vb.dictPathsByLang.has("ar")) needed.add("ar");
-      if (/[\u0e00-\u0e7f]/.test(text) && vb.dictPathsByLang.has("th")) needed.add("th");
+      if (tag && tag !== "auto" && vb.dictPathByLang.has(tag)) needed.add(tag);
+      if (/^[a-zA-Z'’-]+$/.test(text) && vb.dictPathByLang.has("en")) needed.add("en");
+      if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text) && vb.dictPathByLang.has("ko")) needed.add("ko");
+      if (/[\u4e00-\u9fff]/.test(text) && vb.dictPathByLang.has("zh")) needed.add("zh");
+      if (/[\u0400-\u04ff]/.test(text) && vb.dictPathByLang.has("ru")) needed.add("ru");
+      if (/[\u0600-\u06ff]/.test(text) && vb.dictPathByLang.has("ar")) needed.add("ar");
+      if (/[\u0e00-\u0e7f]/.test(text) && vb.dictPathByLang.has("th")) needed.add("th");
     }
   }
   await Promise.all([...needed].map((lang) => vb.ensureLanguageLoaded(lang)));
@@ -181,6 +173,10 @@ function phonemizeEnglishOov(word: string, vocab: ReadonlyMap<string, number>): 
     .filter((p): p is string => p !== null);
 }
 
+function dictionaryFor(vb: LoadedVoicebank, lang: string): PhonemeDictionary {
+  return vb.dictionariesByLang.get(lang) ?? vb.dictionariesByLang.get("default") ?? { entries: new Map(), symbols: new Map() };
+}
+
 function phonemizeForLanguage(
   rawText: string,
   lang: string,
@@ -188,7 +184,7 @@ function phonemizeForLanguage(
   vb: LoadedVoicebank,
 ): string[] {
   const nfc = rawText.normalize("NFC").trim();
-  const vocab = vb.phonemeToId;
+  const vocab = vb.vocabs.dur.phonemeToId;
 
   // OpenUtau slur / melisma markers (+~, +*, +, -, ー)
   if (!nfc || nfc === "+~" || nfc === "+*" || nfc === "+" || nfc === "-" || nfc === "ー" || nfc === "_") {
@@ -203,44 +199,40 @@ function phonemizeForLanguage(
     const sp = mapPhonemeToVocab("SP", vocab);
     return sp ? [sp] : [prevVowel];
   }
-  // Direct raw phoneme passthrough (e.g. "en/ae", "ja/a", "cl", "vf")
+  // The dictionary of the language, or the untagged one if the language has none. They are never merged (OpenUtau LoadG2p).
+  const { entries } = dictionaryFor(vb, lang);
+  const stripped = nfc.replace(/[、。.,!?！？「」『』()（）"“”]+/g, "").trim();
+  const lower = stripped.toLowerCase();
+  const dictHit = entries.get(nfc) ?? entries.get(stripped) ?? entries.get(lower);
+
+  if (dictHit) {
+    // Like OpenUtau, phonemes that the duration model does not know are left out, not replaced by similar ones,
+    // and a word without any other is silent.
+    const mapped = dictHit
+      .map((p) => findPhoneme(p, vocab, lang))
+      .filter((p): p is string => p !== null);
+    return mapped.length > 0 ? mapped : ["SP"];
+  }
+
+  // Like OpenUtau, a lyric that is a phoneme itself counts only when the dictionary does not have it.
   if (vocab.has(nfc)) return [nfc];
   if (nfc.includes(" ")) {
     const parts = nfc.split(/\s+/).filter(Boolean);
     if (parts.length > 0 && parts.every((p) => vocab.has(p))) return parts;
   }
 
-  // Language dictionary lookup (dsdict-<lang>.yaml / dictionary-<lang>.txt + default)
-  const langDict = vb.dictionariesByLang.get(lang);
-  const defDict = vb.dictionariesByLang.get("default");
-  const stripped = nfc.replace(/[、。.,!?！？「」『』()（）"“”]+/g, "").trim();
-  const lower = stripped.toLowerCase();
-  const dictHit =
-    langDict?.get(nfc) ??
-    langDict?.get(stripped) ??
-    langDict?.get(lower) ??
-    defDict?.get(nfc) ??
-    defDict?.get(lower);
-
-  if (dictHit && dictHit.length > 0) {
-    const mapped = dictHit
-      .map((p) => mapPhonemeForLang(p, lang, vocab) ?? mapPhonemeToVocab(p, vocab))
-      .filter((p): p is string => p !== null);
-    if (mapped.length > 0) return mapped;
-  }
-
   if (lang === "ja") {
-    return phonemizeJapaneseSyllable(nfc, prevVowel, vb.dictionary, vocab);
+    return phonemizeJapaneseSyllable(nfc, prevVowel, entries, vocab);
   }
   if (lang === "en") {
     const oov = phonemizeEnglishOov(lower, vocab);
     if (oov.length > 0) return oov;
   }
-  // Generic fallback: try character/grapheme lookup in langDict, then Japanese/default fallback
-  if (langDict && stripped.length > 1) {
+  // Generic fallback: try character/grapheme lookup in the dictionary, then Japanese fallback
+  if (stripped.length > 1) {
     const pieces: string[] = [];
     for (const ch of stripped) {
-      const hit = langDict.get(ch) ?? langDict.get(ch.toLowerCase());
+      const hit = entries.get(ch) ?? entries.get(ch.toLowerCase());
       if (hit) {
         for (const p of hit) {
           const m = mapPhonemeForLang(p, lang, vocab) ?? mapPhonemeToVocab(p, vocab);
@@ -250,19 +242,7 @@ function phonemizeForLanguage(
     }
     if (pieces.length > 0) return pieces;
   }
-  return phonemizeJapaneseSyllable(nfc, prevVowel, vb.dictionary, vocab);
-}
-
-function langIdForToken(token: string, defaultLangId: number, languages: ReadonlyMap<string, number>): number {
-  if (NEUTRAL_TOKENS.has(token)) {
-    return 0;
-  }
-  const slash = token.indexOf("/");
-  if (slash > 0) {
-    const prefix = token.slice(0, slash).toLowerCase();
-    return languages.get(prefix) ?? defaultLangId;
-  }
-  return defaultLangId;
+  return phonemizeJapaneseSyllable(nfc, prevVowel, entries, vocab);
 }
 
 export function buildPhraseSequence(
@@ -272,13 +252,11 @@ export function buildPhraseSequence(
   vb: LoadedVoicebank,
   forcedLang = "auto",
 ): PhraseSequence {
-  const spToken = mapPhonemeToVocab("SP", vb.phonemeToId) ?? vb.idToPhoneme[0] ?? "SP";
-  const spId = vb.phonemeToId.get(spToken) ?? 0;
-  const spVarId = vb.variancePhonemeToId.get(spToken) ?? spId;
-  const defaultJaLangId = vb.languages.get("ja") ?? 0;
+  const vocab = vb.vocabs.dur.phonemeToId;
+  const spToken = findPhoneme("SP", vocab) ?? "SP";
 
   const notePhonemes: NotePhonemes[] = [];
-  let prevVowel = mapPhonemeToVocab("a", vb.phonemeToId) ?? "a";
+  let prevVowel = mapPhonemeToVocab("a", vocab) ?? spToken;
 
   for (let i = 0; i < notes.length; i++) {
     const n = notes[i];
@@ -295,25 +273,19 @@ export function buildPhraseSequence(
     // OpenUtau DiffSingerBasePhonemizer.ProcessWord:
     // Nucleus vowel starts the note's timespan, except in Consonant-Glide-Vowel (e.g. k-y-a),
     // where the glide phoneme is the first phoneme inside the note's timespan.
-    const isVowel = phs.map((p) => {
-      const bare = p.includes("/") ? p.split("/").at(-1)! : p;
-      return vb.vowels.has(p) || vb.vowels.has(bare);
-    });
-    const isGlide = phs.map((p) => {
-      const bare = p.includes("/") ? p.split("/").at(-1)! : p;
-      return vb.glides.has(p) || vb.glides.has(bare);
-    });
+    const kinds = phs.map((p) => symbolKind(dictionaryFor(vb, lang), p));
     let consonantCount = 0;
-    const firstVowel = isVowel.indexOf(true);
+    const firstVowel = kinds.indexOf("vowel");
     if (firstVowel > 0) {
-      if (firstVowel >= 2 && isGlide[firstVowel - 1] && !isVowel[firstVowel - 2]) {
+      if (firstVowel >= 2 && kinds[firstVowel - 1] === "glide" && kinds[firstVowel - 2] !== "vowel") {
         consonantCount = firstVowel - 1;
       } else {
         consonantCount = firstVowel;
       }
     }
-    const lastVowelIdx = isVowel.lastIndexOf(true);
-    if (lastVowelIdx >= 0) prevVowel = phs[lastVowelIdx];
+    const lastVowelIdx = kinds.lastIndexOf("vowel");
+    // A note after a breath or rest extends the vowel before it.
+    if (lastVowelIdx >= 0 && !/^(?:.*\/)?(?:SP|AP)$/.test(phs[lastVowelIdx])) prevVowel = phs[lastVowelIdx];
     notePhonemes.push({ noteIndex: i, phonemes: phs, consonantCount, lang });
   }
 
@@ -426,18 +398,6 @@ export function buildPhraseSequence(
     noteRestList.push(w.rest ? 1 : 0);
   }
 
-  const tokenIds = new BigInt64Array(tokens.length);
-  const varianceTokenIds = new BigInt64Array(tokens.length);
-  const languageIds = new BigInt64Array(tokens.length);
-  for (let i = 0; i < tokens.length; i++) {
-    tokenIds[i] = BigInt(vb.phonemeToId.get(tokens[i]) ?? spId);
-    varianceTokenIds[i] = BigInt(vb.variancePhonemeToId.get(tokens[i]) ?? spVarId);
-    const nIdx = tokenNoteList[i];
-    const noteLang = nIdx >= 0 ? notePhonemes[nIdx].lang : "ja";
-    const noteLangId = vb.languages.get(noteLang) ?? defaultJaLangId;
-    languageIds[i] = BigInt(langIdForToken(tokens[i], noteLangId, vb.languages));
-  }
-
   // OpenUtau DurationsMsToFrames cumulative rounding so word_dur budgets match training data.
   const wordDurFrames = new BigInt64Array(wordDurSecList.length);
   let cumSec = 0;
@@ -452,9 +412,6 @@ export function buildPhraseSequence(
   return {
     notePhonemes,
     tokens,
-    tokenIds,
-    varianceTokenIds,
-    languageIds,
     tokenNote: Int32Array.from(tokenNoteList),
     tokenIndexInNote: Int32Array.from(tokenIndexList),
     wordDiv: BigInt64Array.from(wordDivList.map(BigInt)),

@@ -4,7 +4,7 @@ import { buildPhraseSequence, preparePhraseLanguages } from "../phonemizer/index
 import { resampleAudio } from "../resample.ts";
 import { DeterministicRng, hashSeed } from "../rng.ts";
 import { LANGUAGE_ENUM, PARAM, type Rendered, type RenderRequest, type RenderTools } from "../types.ts";
-import type { LoadedVoicebank, ModuleEmbeddings } from "../voicebank.ts";
+import { encodeTokens, type LoadedVoicebank, type ModuleName } from "../voicebank.ts";
 import type { WebGpuRuntime } from "../webgpu.ts";
 import {
   buildBasePitchMidi,
@@ -14,6 +14,7 @@ import {
   sampleParamFrames,
   scaleOpenUtauGender,
 } from "./curves.ts";
+import { speakerEmbeddingLane } from "./speakers.ts";
 import { defaultTokenDurations, resolveTiming, type ResolvedTiming } from "./timing.ts";
 
 export interface VoicebankSessions {
@@ -116,50 +117,6 @@ function pickOutput(
   return outputs[firstKey];
 }
 
-function lookupSpeakerPair(
-  vb: LoadedVoicebank,
-  module: keyof ModuleEmbeddings,
-  speakerA: string | null | undefined,
-  speakerB: string | null | undefined,
-): { a: Float32Array; b: Float32Array | null } | null {
-  const table = vb.moduleEmbeddings[module].size > 0 ? vb.moduleEmbeddings[module] : vb.moduleEmbeddings.acoustic;
-  if (table.size === 0) return null;
-  const a = (speakerA && table.get(speakerA)) || table.values().next().value;
-  if (!a) return null;
-  const b = (speakerB && table.get(speakerB)) || null;
-  return { a, b };
-}
-
-/** Builds per-frame or per-token speaker embedding tensor matching OpenUtau convex linear blending. */
-function resolveBlendedSpeakerEmbed(
-  vb: LoadedVoicebank,
-  module: keyof ModuleEmbeddings,
-  speakerA: string | null | undefined,
-  speakerB: string | null | undefined,
-  mixLane: Float32Array | number,
-  length: number,
-): Float32Array | null {
-  const pair = lookupSpeakerPair(vb, module, speakerA, speakerB);
-  if (!pair) return null;
-  const { a, b } = pair;
-  const dim = a.length;
-  const out = new Float32Array(length * dim);
-  if (!b || b.length !== dim) {
-    for (let i = 0; i < length; i++) out.set(a, i * dim);
-    return out;
-  }
-  for (let i = 0; i < length; i++) {
-    const rawW = typeof mixLane === "number" ? mixLane : mixLane[Math.min(i, mixLane.length - 1)];
-    const w = clamp(rawW, 0, 1);
-    const inv = 1 - w;
-    const base = i * dim;
-    for (let d = 0; d < dim; d++) {
-      out[base + d] = a[d] * inv + b[d] * w;
-    }
-  }
-  return out;
-}
-
 export async function synthesizePhrase(
   runtime: WebGpuRuntime,
   sessions: VoicebankSessions,
@@ -200,6 +157,7 @@ export async function synthesizePhrase(
   const seq = buildPhraseSequence(request.notes, request.sample_rate, config.durFrameHz, vb, forcedLang);
   const numTokens = seq.tokens.length;
   const numWords = seq.wordDiv.length;
+  const durIds = encodeTokens(seq.tokens, vb, "dur");
   tools.progress(0.36);
 
   // 2. Duration linguistic encoder + Duration predictor -> apply §31.16 phoneme_offsets
@@ -209,8 +167,8 @@ export async function synthesizePhrase(
     checkAborted(tools.signal);
     const feeds: Record<string, OrtTypes.Tensor> = {};
     const names = new Set(sessions.linguisticDur.inputNames);
-    if (names.has("tokens")) feeds.tokens = new ort.Tensor("int64", seq.varianceTokenIds, [1, numTokens]);
-    if (names.has("languages")) feeds.languages = new ort.Tensor("int64", seq.languageIds, [1, numTokens]);
+    if (names.has("tokens")) feeds.tokens = new ort.Tensor("int64", durIds.tokenIds, [1, numTokens]);
+    if (names.has("languages")) feeds.languages = new ort.Tensor("int64", durIds.languageIds, [1, numTokens]);
     if (names.has("word_div")) feeds.word_div = new ort.Tensor("int64", seq.wordDiv, [1, numWords]);
     if (names.has("word_dur")) feeds.word_dur = new ort.Tensor("int64", seq.wordDurFrames, [1, numWords]);
     const res = await sessions.linguisticDur.run(feeds);
@@ -224,7 +182,7 @@ export async function synthesizePhrase(
     checkAborted(tools.signal);
     const feeds: Record<string, OrtTypes.Tensor> = {};
     const names = new Set(sessions.duration.inputNames);
-    if (names.has("tokens")) feeds.tokens = new ort.Tensor("int64", seq.varianceTokenIds, [1, numTokens]);
+    if (names.has("tokens")) feeds.tokens = new ort.Tensor("int64", durIds.tokenIds, [1, numTokens]);
     if (names.has("encoder_out") && durEncoderOut) feeds.encoder_out = durEncoderOut;
     if (names.has("x_masks") && durMasks) feeds.x_masks = durMasks;
     if (names.has("word_div")) feeds.word_div = new ort.Tensor("int64", seq.wordDiv, [1, numWords]);
@@ -233,15 +191,8 @@ export async function synthesizePhrase(
       feeds.ph_midi = new ort.Tensor("int64", seq.phMidi, [1, numTokens]);
     }
     if (names.has("spk_embed")) {
-      const spk = resolveBlendedSpeakerEmbed(
-        vb,
-        "dur",
-        request.state?.speaker,
-        request.state?.speaker_b,
-        speakerMixMean,
-        numTokens,
-      );
-      if (spk) feeds.spk_embed = new ort.Tensor("float32", spk, [1, numTokens, spk.length / numTokens]);
+      const spk = speakerEmbeddingLane(vb, "dur", request.state, speakerMixMean, numTokens);
+      feeds.spk_embed = new ort.Tensor("float32", spk, [1, numTokens, spk.length / numTokens]);
     }
     const res = await sessions.duration.run(feeds);
     const durTensor = pickOutput(res, ["ph_dur_pred", "ph_dur", "durations", "dur"]);
@@ -312,13 +263,14 @@ export async function synthesizePhrase(
   tools.progress(0.5);
 
   // Helper to run ph_dur-based linguistic encoder (pitch / variance) using post-timing active tokens
-  const runFrameLinguistic = async (session: OrtTypes.InferenceSession, modTiming: ResolvedTiming) => {
+  const runFrameLinguistic = async (session: OrtTypes.InferenceSession, modTiming: ResolvedTiming, module: ModuleName) => {
+    const ids = encodeTokens(modTiming.tokens, vb, module);
     const nTok = modTiming.tokens.length;
     const nWords = modTiming.wordDiv.length;
     const feeds: Record<string, OrtTypes.Tensor> = {};
     const names = new Set(session.inputNames);
-    if (names.has("tokens")) feeds.tokens = new ort.Tensor("int64", modTiming.varianceTokenIds, [1, nTok]);
-    if (names.has("languages")) feeds.languages = new ort.Tensor("int64", modTiming.languageIds, [1, nTok]);
+    if (names.has("tokens")) feeds.tokens = new ort.Tensor("int64", ids.tokenIds, [1, nTok]);
+    if (names.has("languages")) feeds.languages = new ort.Tensor("int64", ids.languageIds, [1, nTok]);
     if (names.has("ph_dur")) feeds.ph_dur = new ort.Tensor("int64", modTiming.tokenDurFrames, [1, nTok]);
     if (names.has("word_div")) feeds.word_div = new ort.Tensor("int64", modTiming.wordDiv, [1, nWords]);
     if (names.has("word_dur")) feeds.word_dur = new ort.Tensor("int64", modTiming.wordDurFrames, [1, nWords]);
@@ -338,7 +290,7 @@ export async function synthesizePhrase(
 
   if (sessions.pitch) {
     checkAborted(tools.signal);
-    const pitchEnc = sessions.linguisticPitch ? await runFrameLinguistic(sessions.linguisticPitch, pitchTiming) : durEncoderOut;
+    const pitchEnc = sessions.linguisticPitch ? await runFrameLinguistic(sessions.linguisticPitch, pitchTiming, "pitch") : durEncoderOut;
     const pitchExprLane = sampleParamFrames(request.parameters, PARAM.PITCH_EXPR, 1.0, Tp, pitchTiming.originSec, config.pitchFrameHz);
     for (let f = 0; f < Tp; f++) pitchExprLane[f] = clamp(pitchExprLane[f], 0, 1);
     const pitchSpeakerMix = sampleParamFrames(request.parameters, PARAM.SPEAKER_MIX, 0.0, Tp, pitchTiming.originSec, config.pitchFrameHz);
@@ -359,15 +311,8 @@ export async function synthesizePhrase(
       feeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(legacySpeedupForSteps(pitchSteps))]), []);
     }
     if (names.has("spk_embed")) {
-      const spk = resolveBlendedSpeakerEmbed(
-        vb,
-        "pitch",
-        request.state?.speaker,
-        request.state?.speaker_b,
-        pitchSpeakerMix,
-        Tp,
-      );
-      if (spk) feeds.spk_embed = new ort.Tensor("float32", spk, [1, Tp, spk.length / Tp]);
+      const spk = speakerEmbeddingLane(vb, "pitch", request.state, pitchSpeakerMix, Tp);
+      feeds.spk_embed = new ort.Tensor("float32", spk, [1, Tp, spk.length / Tp]);
     }
     const res = await sessions.pitch.run(feeds);
     const pred = pickOutput(res, ["pitch_pred", "f0_pred", "pitch"]).data as Float32Array;
@@ -410,7 +355,7 @@ export async function synthesizePhrase(
   if (sessions.variance) {
     checkAborted(tools.signal);
     const varEnc = sessions.linguisticVariance
-      ? await runFrameLinguistic(sessions.linguisticVariance, varTiming)
+      ? await runFrameLinguistic(sessions.linguisticVariance, varTiming, "variance")
       : durEncoderOut;
     const toneShiftVar = sampleParamFrames(request.parameters, PARAM.TONE_SHIFT, 0.0, Tv, varTiming.originSec, config.varianceFrameHz);
     const speakerMixVar = sampleParamFrames(request.parameters, PARAM.SPEAKER_MIX, 0.0, Tv, varTiming.originSec, config.varianceFrameHz);
@@ -436,15 +381,8 @@ export async function synthesizePhrase(
       feeds.speedup = new ort.Tensor("int64", BigInt64Array.from([BigInt(legacySpeedupForSteps(varianceSteps))]), []);
     }
     if (names.has("spk_embed")) {
-      const spk = resolveBlendedSpeakerEmbed(
-        vb,
-        "variance",
-        request.state?.speaker,
-        request.state?.speaker_b,
-        speakerMixVar,
-        Tv,
-      );
-      if (spk) feeds.spk_embed = new ort.Tensor("float32", spk, [1, Tv, spk.length / Tv]);
+      const spk = speakerEmbeddingLane(vb, "variance", request.state, speakerMixVar, Tv);
+      feeds.spk_embed = new ort.Tensor("float32", spk, [1, Tv, spk.length / Tv]);
     }
     const res = await sessions.variance.run(feeds);
     const toAc = (t: OrtTypes.Tensor | undefined, fallback: Float32Array) =>
@@ -490,8 +428,9 @@ export async function synthesizePhrase(
   const numOutTokens = timing.tokens.length;
   const acousticFeeds: Record<string, OrtTypes.Tensor> = {};
   const aNames = new Set(sessions.acoustic.inputNames);
-  if (aNames.has("tokens")) acousticFeeds.tokens = new ort.Tensor("int64", timing.tokenIds, [1, numOutTokens]);
-  if (aNames.has("languages")) acousticFeeds.languages = new ort.Tensor("int64", timing.languageIds, [1, numOutTokens]);
+  const acousticIds = encodeTokens(timing.tokens, vb, "acoustic");
+  if (aNames.has("tokens")) acousticFeeds.tokens = new ort.Tensor("int64", acousticIds.tokenIds, [1, numOutTokens]);
+  if (aNames.has("languages")) acousticFeeds.languages = new ort.Tensor("int64", acousticIds.languageIds, [1, numOutTokens]);
   if (aNames.has("durations")) acousticFeeds.durations = new ort.Tensor("int64", timing.tokenDurFrames, [1, numOutTokens]);
   if (aNames.has("f0")) acousticFeeds.f0 = new ort.Tensor("float32", acousticF0Hz, [1, T]);
   if (aNames.has("pitch")) acousticFeeds.pitch = new ort.Tensor("float32", acousticMidi, [1, T]);
@@ -519,15 +458,8 @@ export async function synthesizePhrase(
     acousticFeeds.noise = new ort.Tensor("float32", rng.fillNormal(new Float32Array(T * config.numMelBins)), [1, T, config.numMelBins]);
   }
   if (aNames.has("spk_embed")) {
-    const spk = resolveBlendedSpeakerEmbed(
-      vb,
-      "acoustic",
-      request.state?.speaker,
-      request.state?.speaker_b,
-      speakerMixAc,
-      T,
-    );
-    if (spk) acousticFeeds.spk_embed = new ort.Tensor("float32", spk, [1, T, spk.length / T]);
+    const spk = speakerEmbeddingLane(vb, "acoustic", request.state, speakerMixAc, T);
+    acousticFeeds.spk_embed = new ort.Tensor("float32", spk, [1, T, spk.length / T]);
   }
 
   const acousticOut = await sessions.acoustic.run(acousticFeeds);

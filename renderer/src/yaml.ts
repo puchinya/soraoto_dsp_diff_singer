@@ -58,11 +58,9 @@ function splitInline(inner: string): string[] {
   return out;
 }
 
-function parseScalar(raw: string): YamlValue {
+function parseScalar(raw: string, asText: boolean): YamlValue {
   const s = raw.trim();
   if (s === "" || s === "null" || s === "~") return null;
-  if (s === "true" || s === "True" || s === "TRUE") return true;
-  if (s === "false" || s === "False" || s === "FALSE") return false;
   if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
     if (s.startsWith('"')) {
       try {
@@ -75,7 +73,7 @@ function parseScalar(raw: string): YamlValue {
   }
   if (s.startsWith("[") && s.endsWith("]")) {
     const inner = s.slice(1, -1).trim();
-    return inner ? splitInline(inner).map(parseScalar) : [];
+    return inner ? splitInline(inner).map((item) => parseScalar(item, asText)) : [];
   }
   if (s.startsWith("{") && s.endsWith("}")) {
     const inner = s.slice(1, -1).trim();
@@ -84,13 +82,16 @@ function parseScalar(raw: string): YamlValue {
       for (const pair of splitInline(inner)) {
         const colon = findKeyColon(pair);
         if (colon > 0) {
-          const k = String(parseScalar(pair.slice(0, colon)));
-          obj[k] = parseScalar(pair.slice(colon + 1));
+          const k = String(parseScalar(pair.slice(0, colon), asText));
+          obj[k] = parseScalar(pair.slice(colon + 1), asText);
         }
       }
     }
     return obj;
   }
+  if (asText) return s;
+  if (s === "true" || s === "True" || s === "TRUE") return true;
+  if (s === "false" || s === "False" || s === "FALSE") return false;
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)) {
     const n = Number(s);
     if (Number.isFinite(n)) return n;
@@ -114,7 +115,7 @@ function findKeyColon(text: string): number {
   return -1;
 }
 
-export function parseYaml(source: string): YamlValue {
+export function parseYaml(source: string, asText = false): YamlValue {
   const lines: Line[] = [];
   for (const rawLine of source.split(/\r?\n/)) {
     const clean = stripComment(rawLine);
@@ -143,16 +144,16 @@ export function parseYaml(source: string): YamlValue {
           if (colon > 0 && !rest.startsWith("{") && !rest.startsWith("[")) {
             // Inline object item inside list (e.g. `- grapheme: a\n  phonemes: [a]`)
             const obj: Record<string, YamlValue> = {};
-            const k = String(parseScalar(rest.slice(0, colon)));
+            const k = String(parseScalar(rest.slice(0, colon), asText));
             const vRaw = rest.slice(colon + 1).trim();
-            obj[k] = vRaw ? parseScalar(vRaw) : idx < lines.length && lines[idx].indent > baseIndent ? parseBlock(baseIndent + 1) : null;
+            obj[k] = vRaw ? parseScalar(vRaw, asText) : idx < lines.length && lines[idx].indent > baseIndent ? parseBlock(baseIndent + 1) : null;
             if (idx < lines.length && lines[idx].indent > baseIndent) {
               const extra = parseBlock(baseIndent + 1);
               if (extra && typeof extra === "object" && !Array.isArray(extra)) Object.assign(obj, extra);
             }
             arr.push(obj);
           } else {
-            arr.push(parseScalar(rest));
+            arr.push(parseScalar(rest, asText));
           }
         }
       }
@@ -168,11 +169,11 @@ export function parseYaml(source: string): YamlValue {
         idx++;
         continue;
       }
-      const key = String(parseScalar(line.text.slice(0, colon)));
+      const key = String(parseScalar(line.text.slice(0, colon), asText));
       const rest = line.text.slice(colon + 1).trim();
       idx++;
       if (rest !== "") {
-        obj[key] = parseScalar(rest);
+        obj[key] = parseScalar(rest, asText);
       } else if (idx < lines.length && lines[idx].indent > baseIndent) {
         obj[key] = parseBlock(baseIndent + 1);
       } else if (idx < lines.length && lines[idx].indent === baseIndent && (lines[idx].text === "-" || lines[idx].text.startsWith("- "))) {

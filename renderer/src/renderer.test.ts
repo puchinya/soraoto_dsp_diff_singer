@@ -3,13 +3,14 @@ import { deflateRawSync } from "node:zlib";
 import { buildPhraseSequence, preparePhraseLanguages } from "./phonemizer/index.ts";
 import { katakanaToHiragana, phonemizeJapaneseSyllable } from "./phonemizer/ja.ts";
 import { buildBasePitchMidi, resamplePaddedCurve, sampleParamFrames, scaleOpenUtauGender } from "./pipeline/curves.ts";
-import { legacySpeedupForSteps } from "./pipeline/synth.ts";
+import { legacySpeedupForSteps, synthesizePhrase, type VoicebankSessions } from "./pipeline/synth.ts";
 import { defaultTokenDurations, resolveTiming } from "./pipeline/timing.ts";
 import { resampleAudio } from "./resample.ts";
 import { DeterministicRng, hashSeed } from "./rng.ts";
 import { EXPRESSION_PITCH, PARAM, type RenderNote } from "./types.ts";
-import { loadVoicebank } from "./voicebank.ts";
-import { requireWebGpu } from "./webgpu.ts";
+import { speakerEmbeddingLane } from "./pipeline/speakers.ts";
+import { defaultSpeaker, encodeTokens, loadVoicebank, speakerIndex, symbolKind } from "./voicebank.ts";
+import { requireWebGpu, type WebGpuRuntime } from "./webgpu.ts";
 import { parseYaml } from "./yaml.ts";
 import { ZipArchive } from "./zip.ts";
 
@@ -85,7 +86,7 @@ entries:
     expect(vb.config.speakers).toEqual(["normal", "soft"]);
     expect(vb.config.acousticPath).toBe("acoustic.onnx");
     expect(vb.config.vocoderPath).toBe("dsvocoder/vocoder.onnx");
-    expect(vb.dictionary.get("さ")).toEqual(["s", "a"]);
+    expect(vb.dictionariesByLang.get("ja")!.entries.get("さ")).toEqual(["s", "a"]);
   });
 
   it("fails with an explicit error when no vocoder is bundled or provided", async () => {
@@ -320,7 +321,7 @@ describe("curves, RNG, resampler, and WebGPU guard", () => {
           "symbols:",
           "  - { symbol: a, type: vowel }",
           "  - { symbol: k, type: stop }",
-          "  - { symbol: y, type: glide }",
+          "  - { symbol: y, type: semivowel }",
           "entries:",
           "  - { grapheme: きゃ, phonemes: [k, y, a] }",
           "  - { grapheme: あ, phonemes: [a] }",
@@ -406,10 +407,10 @@ describe("curves, RNG, resampler, and WebGPU guard", () => {
         path: "dsdur/dsdict-en.yaml",
         body: [
           "symbols:",
-          "  - { symbol: eh, type: vowel }",
-          "  - { symbol: ow, type: vowel }",
-          "  - { symbol: hh, type: fricative }",
-          "  - { symbol: l, type: liquid }",
+          "  - { symbol: en/eh, type: vowel }",
+          "  - { symbol: en/ow, type: vowel }",
+          "  - { symbol: en/hh, type: fricative }",
+          "  - { symbol: en/l, type: liquid }",
           "entries:",
           "  - { grapheme: hello, phonemes: [en/hh, en/eh, en/l, en/ow] }",
         ].join("\n"),
@@ -456,6 +457,275 @@ describe("curves, RNG, resampler, and WebGPU guard", () => {
     expect(seq.notePhonemes[0].phonemes).toEqual(["en/hh", "en/eh", "en/l", "en/ow"]);
     expect(seq.notePhonemes[1].phonemes).toEqual(["en/ow"]); // +~ slur extends last vowel
     expect(seq.notePhonemes[2].phonemes).toEqual(["AP"]); // br -> AP breath
-    expect(Array.from(seq.languageIds)).toEqual([0n, 3n, 3n, 3n, 3n, 3n, 0n]);
+    expect(Array.from(encodeTokens(seq.tokens, vb, "dur").languageIds)).toEqual([0n, 3n, 3n, 3n, 3n, 3n, 0n]);
+  });
+});
+
+// Expected values come from the sources of OpenUtau.Core/DiffSinger (and Api/G2pDictionary.cs), not from this renderer.
+describe("voicebank handling that matches OpenUtau", () => {
+  const model = new Uint8Array([1]);
+  const emb = (value: number, size = 2) => new Uint8Array(new Float32Array(size).fill(value).buffer);
+  /** A voicebank with the given files added to, or replacing, a minimal one. */
+  const load = (files: Record<string, string | Uint8Array>, vocoder?: Blob) => {
+    const all: Record<string, string | Uint8Array> = {
+      "dsconfig.yaml": "acoustic: acoustic.onnx\n",
+      "acoustic.onnx": model,
+      "vocoder.onnx": model,
+      "phonemes.txt": "SP\nAP\na\nk\nr\n",
+      ...files,
+    };
+    return loadVoicebank(makeZip(Object.entries(all).map(([path, body]) => ({ path, body }))), vocoder);
+  };
+  const note = (surface: string, start: number, end: number, extra: { pitch?: number; language?: string; index?: number } = {}): RenderNote => ({
+    start,
+    end,
+    pitch: extra.pitch ?? 60,
+    velocity: 0.8,
+    lyric: { surface, reading: surface, language: extra.language ?? "ja-JP", index: extra.index ?? 0, count: 1, word_after: true, phrase_start: true, phrase_end: true },
+    phonemes: [],
+    curves: [],
+  });
+
+  it("treats liquid and semivowel as glides, so r before a vowel is not a vowel", async () => {
+    const vb = await load({
+      "dsdur/dsdict.yaml": [
+        "symbols:",
+        "  - { symbol: a, type: vowel }",
+        "  - { symbol: k, type: stop }",
+        "  - { symbol: r, type: liquid }",
+        "  - { symbol: w, type: semivowel }",
+        "  - { symbol: y, type: glide }", // not a type of OpenUtau
+        "entries:",
+        "  - { grapheme: ra, phonemes: [r, a] }",
+        "  - { grapheme: kra, phonemes: [k, r, a] }",
+      ].join("\n"),
+    });
+    const dict = vb.dictionariesByLang.get("default");
+    expect(["a", "r", "w", "y", "SP", "AP"].map((p) => symbolKind(dict, p))).toEqual(["vowel", "glide", "glide", "other", "vowel", "vowel"]);
+    const seq = buildPhraseSequence([note("ra", 0, 24000), note("kra", 24000, 48000)], 48000, 86, vb);
+    expect(seq.notePhonemes.map((n) => n.phonemes)).toEqual([["r", "a"], ["k", "r", "a"]]);
+    // "r" leads the first note. In consonant-glide-vowel, the glide starts the note.
+    expect(seq.notePhonemes.map((n) => n.consonantCount)).toEqual([1, 1]);
+  });
+
+  it("uses mel_base 10 for the acoustic model and the vocoder when they do not say it", async () => {
+    const omitted = await load({});
+    expect([omitted.config.acousticMelBase, omitted.config.vocoderMelBase]).toEqual(["10", "10"]);
+    const natural = await load({
+      "dsconfig.yaml": "acoustic: acoustic.onnx\nmel_base: e\n",
+      "dsvocoder/vocoder.yaml": "model: v.onnx\n",
+      "dsvocoder/v.onnx": model,
+    });
+    expect([natural.config.acousticMelBase, natural.config.vocoderMelBase]).toEqual(["e", "10"]);
+    const external = makeZip([{ path: "vocoder.yaml", body: "model: v.onnx\n" }, { path: "v.onnx", body: model }]);
+    expect((await load({ "dsconfig.yaml": "acoustic: acoustic.onnx\nmel_base: e\n" }, external)).config.vocoderMelBase).toBe("10");
+  });
+
+  it("numbers phonemes by line, also after empty lines", async () => {
+    const vb = await load({ "phonemes.txt": "SP\r\n\r\nAP\r\na\r\n" });
+    expect(Array.from(encodeTokens(["SP", "AP", "a"], vb, "acoustic").tokenIds)).toEqual([0n, 2n, 3n]);
+  });
+
+  it("gives each model the IDs of its own phoneme and language tables", async () => {
+    const files: Record<string, string | Uint8Array> = {
+      "phonemes.txt": "SP\nja/a\n",
+      "languages.json": '{"ja": 1}',
+    };
+    ["dsdur", "dspitch", "dsvariance"].forEach((dir, i) => {
+      files[`${dir}/dsconfig.yaml`] = "phonemes: phonemes.json\nlanguages: languages.json\nlinguistic: linguistic.onnx\n";
+      files[`${dir}/linguistic.onnx`] = model;
+      files[`${dir}/phonemes.json`] = JSON.stringify({ SP: 0, "ja/a": 10 + i });
+      files[`${dir}/languages.json`] = JSON.stringify({ ja: 20 + i });
+    });
+    const vb = await load(files);
+    const ids = (["acoustic", "dur", "pitch", "variance"] as const).map((m) => {
+      const { tokenIds, languageIds } = encodeTokens(["SP", "ja/a"], vb, m);
+      return [...tokenIds, ...languageIds].map(Number);
+    });
+    expect(ids).toEqual([[0, 1, 0, 1], [0, 10, 0, 20], [0, 11, 0, 21], [0, 12, 0, 22]]);
+  });
+
+  it("gives phonemes without a language prefix language 0", async () => {
+    const vb = await load({ "phonemes.txt": "SP\na\nja/a\n", "languages.json": '{"ja": 7}' });
+    expect(Array.from(encodeTokens(["SP", "a", "ja/a"], vb, "acoustic").languageIds)).toEqual([0n, 0n, 7n]);
+  });
+
+  const speakerFiles = {
+    "a_other.emb": emb(9),
+    "dsconfig.yaml": "acoustic: acoustic.onnx\nhidden_size: 2\nspeakers:\n  - embeds/normal\n  - embeds/high\n  - embeds/soft\n",
+    "embeds/soft.emb": emb(3),
+    "embeds/high.emb": emb(2),
+    "embeds/normal.emb": emb(1),
+  };
+  const subbanks = (...banks: [color: string, suffix: string][]) =>
+    ["name: Sora", "subbanks:", ...banks.map(([c, x]) => `- color: "${c}"\n  suffix: ${x}\n  tone_ranges:\n  - C1-B7`)].join("\n");
+
+  it("selects the default speaker as each model of OpenUtau does, not by the order in the archive", async () => {
+    const plain = await load(speakerFiles);
+    expect(Array.from(speakerEmbeddingLane(plain, "acoustic", null, 0, 2))).toEqual([1, 1, 1, 1]);
+
+    const mixed = await load({ ...speakerFiles, "character.yaml": subbanks(["Soft", "soft"], ["", "high"], ["", "normal"]) });
+    expect((["acoustic", "pitch", "variance", "dur"] as const).map((m) => defaultSpeaker(mixed.subbanks, m))).toEqual(["high", "high", "high", "soft"]);
+    expect(speakerEmbeddingLane(mixed, "acoustic", null, 0, 1)[0]).toBe(2);
+    // Without an uncolored subbank, the first color in sorted order counts.
+    const colored = await load({ ...speakerFiles, "character.yaml": subbanks(["Soft", "soft"], ["Normal", "normal"]) });
+    expect([defaultSpeaker(colored.subbanks, "acoustic"), defaultSpeaker(colored.subbanks, "dur")]).toEqual(["normal", "soft"]);
+    // A suffix that matches no speaker means the first one.
+    const unknown = await load({ ...speakerFiles, "character.yaml": subbanks(["", "gone"]) });
+    expect(speakerEmbeddingLane(unknown, "acoustic", null, 0, 1)[0]).toBe(1);
+  });
+
+  it("uses the chosen speakers and reports a name that the voicebank does not have", async () => {
+    const vb = await load({
+      ...speakerFiles,
+      "dsdur/dsconfig.yaml": "hidden_size: 2\nspeakers: [dur/normal, dur/soft]\n",
+      "dsdur/dur/normal.emb": emb(11),
+      "dsdur/dur/soft.emb": emb(13),
+    });
+    const lane = (module: "acoustic" | "dur", speaker: string, speaker_b?: string) =>
+      speakerEmbeddingLane(vb, module, { speaker, speaker_b }, 0.5, 1)[0];
+    expect([lane("acoustic", "soft"), lane("acoustic", "soft", "high"), lane("dur", "soft")]).toEqual([3, 2.5, 13]);
+    expect(lane("dur", "embeds/soft")).toBe(13); // the same speaker in the folder of another model
+    expect(lane("dur", "soft", "high")).toBe(13); // no blend where the model lacks the second speaker
+    expect(() => lane("acoustic", "gone")).toThrow(/"gone" is not in this voicebank.*embeds\/normal/);
+    expect(() => lane("acoustic", "soft", "gone")).toThrow(/"gone" is not in this voicebank/);
+    expect(lane("acoustic", "Soft")).toBe(3); // the menu shows the file name, whose letter case may differ
+    expect(() => lane("acoustic", "other/soft")).toThrow(/not in this voicebank/);
+    expect(speakerIndex(["embeds/normal", "embeds/high"], "embeds/high")).toBe(1);
+    expect(speakerIndex(["embeds/normal", "embeds/high"], "gh")).toBe(-1);
+  });
+
+  it("finds speakers whose names look like numbers", async () => {
+    const vb = await load({ "dsconfig.yaml": "acoustic: acoustic.onnx\nhidden_size: 2\nspeakers: [01, 1.10, 1e3]\n", "01.emb": emb(1), "1.10.emb": emb(2), "1e3.emb": emb(3) });
+    expect(["01", "1.10", "1e3"].map((speaker) => speakerEmbeddingLane(vb, "acoustic", { speaker }, 0, 1)[0])).toEqual([1, 2, 3]);
+  });
+
+  it("prefers the bundled dsvocoder over the vocoder that dsconfig.yaml names", async () => {
+    const files = {
+      "dsconfig.yaml": "acoustic: acoustic.onnx\nvocoder: other\n",
+      "other/vocoder.yaml": "model: o.onnx\n",
+      "other/o.onnx": model,
+    };
+    expect((await load(files)).config.vocoderPath).toBe("other/o.onnx");
+    const both = await load({ ...files, "dsvocoder/vocoder.yaml": "model: v.onnx\n", "dsvocoder/v.onnx": model });
+    expect(both.config.vocoderPath).toBe("dsvocoder/v.onnx");
+    // A vocoder that the user chose comes before both (specification §5).
+    const external = makeZip([{ path: "vocoder.yaml", body: "model: x.onnx\nhop_size: 256\n" }, { path: "x.onnx", body: new Uint8Array([7]) }]);
+    const chosen = await load({ "dsvocoder/vocoder.yaml": "model: v.onnx\n", "dsvocoder/v.onnx": model }, external);
+    expect([Array.from(chosen.externalVocoder!.bytes), chosen.config.hopSize]).toEqual([[7], 256]);
+  });
+
+  it("uses only the dictionary of the language, and the untagged one without it", async () => {
+    const entry = (word: string, ph: string) => `entries:\n  - { grapheme: ${word}, phonemes: [${ph}] }\n`;
+    const vb = await load({
+      "dsdur/dsdict.yaml": entry("common", "a"),
+      "dsdur/dsdict-en.yaml": entry("hello", "k"),
+      "dspitch/dsdict-en.yaml": entry("pitch", "r"),
+    });
+    expect([...(await vb.ensureLanguageLoaded("en")).entries.keys()]).toEqual(["hello"]);
+    expect([...(await vb.ensureLanguageLoaded("fr")).entries.keys()]).toEqual(["common"]);
+    const yue = await load({ "dsdur/dsdict.yaml": entry("common", "a"), "dsdur/dsdict-zh-yue.yaml": entry("jyut", "a") });
+    expect([...(await yue.ensureLanguageLoaded("zh")).entries.keys()]).toEqual(["common"]);
+    expect([...(await yue.ensureLanguageLoaded("yue")).entries.keys()]).toEqual(["jyut"]);
+  });
+
+  it("leaves out dictionary phonemes that are unknown, and looks a lyric up before it reads it as a phoneme", async () => {
+    const vb = await load({
+      "phonemes.txt": "SP\nAP\na\nn\nk\nr\n9\n",
+      "dsdur/dsdict.yaml": [
+        "symbols:",
+        "  - { symbol: a, type: vowel }",
+        "  - { symbol: k, type: stop }",
+        "  - { symbol: N, type: vowel }",
+        "  - { symbol: 9, type: vowel }",
+        "entries:",
+        "  - { grapheme: ka, phonemes: [N, k, r, a] }", // N is not in the table, r is not a symbol
+        "  - { grapheme: a, phonemes: [k, a] }",
+        "  - { grapheme: keu, phonemes: [k, 9] }",
+        "  - { grapheme: ん, phonemes: [N] }",
+      ].join("\n"),
+    });
+    const seq = buildPhraseSequence([note("ka", 0, 24000), note("a", 24000, 48000), note("keu", 48000, 72000), note("ん", 72000, 96000)], 48000, 86, vb);
+    expect(seq.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["k", "a"], ["k", "9"], ["SP"]]);
+    expect(seq.notePhonemes[2].consonantCount).toBe(1);
+  });
+
+  it("keeps a phrase going when the voicebank lacks the phonemes of a lyric", async () => {
+    const english = await load({ "phonemes.txt": "SP\nAP\nen/hh\nen/ow\n" });
+    const seq = buildPhraseSequence([note("en/ow", 0, 24000), note("ラ", 24000, 48000)], 48000, 86, english);
+    expect(seq.tokens).toEqual(["SP", "en/ow", "SP"]);
+    expect(() => encodeTokens(seq.tokens, english, "dur")).not.toThrow();
+
+    const noCl = await load({});
+    const geminate = buildPhraseSequence([note("っか", 0, 48000), note("っ", 48000, 60000), note("か", 60000, 72000, { index: 1 })], 48000, 86, noCl);
+    expect(geminate.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["SP"], ["a"]]);
+    expect(geminate.notePhonemes[0].consonantCount).toBe(1);
+  });
+
+  it("feeds each model its own IDs and speaker", async () => {
+    const files: Record<string, string | Uint8Array> = {
+      "dsconfig.yaml": "acoustic: acoustic.onnx\nhidden_size: 1\nspeakers: [s]\n",
+      "phonemes.txt": "SP\na\n",
+      "s.emb": emb(1, 1),
+    };
+    ["dsdur", "dspitch", "dsvariance"].forEach((dir, i) => {
+      files[`${dir}/dsconfig.yaml`] = "phonemes: phonemes.json\nlinguistic: linguistic.onnx\nhidden_size: 1\nspeakers: [s]\n";
+      files[`${dir}/linguistic.onnx`] = model;
+      files[`${dir}/phonemes.json`] = JSON.stringify({ SP: 0, a: 10 + i });
+      files[`${dir}/s.emb`] = emb(10 + i, 1);
+    });
+    const vb = await load(files);
+    class Tensor {
+      constructor(readonly type: string, readonly data: ArrayLike<number | bigint>, readonly dims: readonly number[]) {}
+    }
+    const seen: Record<string, { a?: number; speaker?: number }> = {};
+    const session = (name: string, inputNames: string[], output: string) => ({
+      inputNames,
+      async run(feeds: Record<string, Tensor>) {
+        seen[name] = {
+          a: feeds.tokens && Number(Array.from(feeds.tokens.data).find((id) => Number(id) !== 0)),
+          speaker: feeds.spk_embed && Number(feeds.spk_embed.data[0]),
+        };
+        const length = Object.values(feeds)[0].dims[1];
+        return { [output]: new Tensor("float32", new Float32Array(length).fill(1), [1, length]) };
+      },
+    });
+    const sessions = {
+      vb,
+      linguisticDur: session("linguisticDur", ["tokens"], "encoder_out"),
+      linguisticPitch: session("linguisticPitch", ["tokens"], "encoder_out"),
+      linguisticVariance: session("linguisticVariance", ["tokens"], "encoder_out"),
+      duration: session("duration", ["ph_midi", "spk_embed"], "ph_dur_pred"),
+      pitch: session("pitch", ["pitch", "spk_embed"], "pitch_pred"),
+      variance: session("variance", ["pitch", "spk_embed"], "energy_pred"),
+      acoustic: session("acoustic", ["f0", "tokens", "spk_embed"], "mel"),
+      vocoder: session("vocoder", ["mel"], "waveform"),
+    } as unknown as VoicebankSessions;
+    const request = { sample_rate: 48000, length: 24000, notes: [note("a", 0, 24000)], parameters: [], state: null };
+    await synthesizePhrase({ ort: { Tensor } } as unknown as WebGpuRuntime, sessions, request, {
+      signal: new AbortController().signal,
+      progress: () => {},
+    });
+    expect(seen).toMatchObject({
+      linguisticDur: { a: 10 },
+      linguisticPitch: { a: 11 },
+      linguisticVariance: { a: 12 },
+      acoustic: { a: 1, speaker: 1 },
+      duration: { speaker: 10 },
+      pitch: { speaker: 11 },
+      variance: { speaker: 12 },
+    });
+  });
+
+  it("reports missing phonemes and speaker embeddings instead of using others", async () => {
+    const vb = await load({
+      "dsconfig.yaml": "acoustic: acoustic.onnx\nhidden_size: 2\nspeakers: [normal, short]\n",
+      "short.emb": emb(1, 1),
+    });
+    expect(() => encodeTokens(["zz"], vb, "acoustic")).toThrow(/"zz" is not supported by the acoustic model/);
+    expect(() => speakerEmbeddingLane(vb, "acoustic", null, 0, 1)).toThrow(/"normal".*missing/);
+    expect(() => speakerEmbeddingLane(vb, "acoustic", { speaker: "short" }, 0, 1)).toThrow(/"short".*too short/);
+    const none = await load({});
+    expect(() => speakerEmbeddingLane(none, "acoustic", null, 0, 1)).toThrow(/no speakers/);
   });
 });

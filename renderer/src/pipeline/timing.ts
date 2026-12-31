@@ -7,12 +7,6 @@ import type { Phoneme, RenderNote } from "../types.ts";
 export interface ResolvedTiming {
   /** Final active tokens after pruning collapsed inter-note SP rests. */
   tokens: string[];
-  /** Final acoustic token IDs matching `tokens`. */
-  tokenIds: BigInt64Array;
-  /** Final variance/pitch linguistic token IDs matching `tokens`. */
-  varianceTokenIds: BigInt64Array;
-  /** Final language IDs matching `tokens`. */
-  languageIds: BigInt64Array;
   /** Final word_div matching OpenUtau PaddedWordDivAndDur ([SP, C0], [V0, C1], ..., [SP]). */
   wordDiv: BigInt64Array;
   /** Final word_dur per active word in vocoder frames; sum(wordDurFrames) === totalFrames. */
@@ -195,9 +189,6 @@ export function resolveTiming(
   //    - Insert an SP only when a genuine >= 1-frame silence remains between consecutive notes.
   //    - Quantize durations via cumulative end frames so drift never accumulates across a phrase.
   const spToken = seq.tokens[0] ?? "SP";
-  const spId = seq.tokenIds[0] ?? 0n;
-  const spVarId = seq.varianceTokenIds[0] ?? spId;
-  const spLangId = seq.languageIds[0] ?? 0n;
 
   const firstStartSamples = placed.length > 0 ? Math.min(0, ...placed.map((p) => p.start)) : 0;
   const maxLeadingFrames = Math.max(1, Math.floor((MAX_LEAD_SEC + firstStartSamples / sampleRate) * frameHz));
@@ -216,17 +207,11 @@ export function resolveTiming(
   }
 
   const outTokens: string[] = [];
-  const outTokenIds: bigint[] = [];
-  const outVarIds: bigint[] = [];
-  const outLangIds: bigint[] = [];
   const outSegEndSec: number[] = [];
   const outIsWordStart: boolean[] = [];
 
   const pushSp = (endSec: number) => {
     outTokens.push(spToken);
-    outTokenIds.push(spId);
-    outVarIds.push(spVarId);
-    outLangIds.push(spLangId);
     outSegEndSec.push(endSec);
     outIsWordStart.push(true);
   };
@@ -251,9 +236,6 @@ export function resolveTiming(
         }
       }
       outTokens.push(p.phoneme);
-      outTokenIds.push(seq.tokenIds[p.tokenIdx]);
-      outVarIds.push(seq.varianceTokenIds[p.tokenIdx]);
-      outLangIds.push(seq.languageIds[p.tokenIdx]);
       outSegEndSec.push(endSamples / sampleRate);
       // OpenUtau PaddedWordDivAndDur: nucleus vowel starts a word; leading consonants belong to the preceding word.
       outIsWordStart.push(p.index >= consCount);
@@ -392,9 +374,6 @@ export function resolveTiming(
 
   return {
     tokens: outTokens,
-    tokenIds: BigInt64Array.from(outTokenIds),
-    varianceTokenIds: BigInt64Array.from(outVarIds),
-    languageIds: BigInt64Array.from(outLangIds),
     wordDiv: BigInt64Array.from(outWordDiv),
     wordDurFrames,
     noteDurFrames: BigInt64Array.from(noteDurList),
