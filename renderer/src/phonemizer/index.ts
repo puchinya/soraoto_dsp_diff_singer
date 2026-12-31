@@ -206,11 +206,12 @@ function lyricText(lyric: RenderLyric | undefined): string {
 function phonemizeForLanguage(text: string, lang: string, vb: LoadedVoicebank): string[] | null {
   const vocab = vb.vocabs.dur.phonemeToId;
 
+  // The host attaches a sign to the lyric before it (soraotoDSL §39.8.3).
+  const plain = stripPunctuation(text);
+
   // Explicit breath / silence tokens
-  if (text === "AP" || text === "br" || text === "breath" || text === ".br") {
-    return [mapPhonemeToVocab("AP", vocab) ?? "SP"];
-  }
-  if (text === "SP" || text === "R" || text === ".sil") return ["SP"];
+  if (/^(?:AP|br|breath)$/.test(plain)) return [mapPhonemeToVocab("AP", vocab) ?? "SP"];
+  if (/^(?:SP|R)$/.test(plain) || text === ".sil") return ["SP"];
 
   // The dictionary of the language, or the untagged one if the language has none. They are never merged (OpenUtau LoadG2p).
   const dictionary = dictionaryFor(vb, lang);
@@ -219,7 +220,7 @@ function phonemizeForLanguage(text: string, lang: string, vb: LoadedVoicebank): 
 
   // Like OpenUtau, a lyric that is phonemes itself, with or without the language prefix, counts only when the dictionary
   // does not have it.
-  const direct = knownPhonemes(text.split(/\s+/), vocab, lang);
+  const direct = knownPhonemes(text.split(/\s+/), vocab, lang) ?? knownPhonemes(plain.split(/\s+/), vocab, lang);
   if (direct) return direct;
 
   // In place of the romanization and the G2P that OpenUtau has for these languages.
@@ -243,6 +244,8 @@ function phonemizeNotes(notes: RenderNote[], forcedLang: string, vb: LoadedVoice
     for (; next < notes.length; next++) {
       const { lyric, start } = notes[next];
       const mark = lyricText(lyric);
+      // Every note of a chord has the same lyric. One voice sings it once.
+      if (start === notes[next - 1].start && mark === lyricText(notes[next - 1].lyric)) continue;
       const prolongs = (lyric?.index ?? 0) > 0 || /^\+[~*]/.test(mark) || stripPunctuation(mark) === "ー";
       if (!prolongs && !mark.startsWith("+")) break;
       if (!prolongs && start > notes[next - 1].start) singers.push(next);

@@ -903,7 +903,7 @@ describe("voicebank handling that matches OpenUtau", () => {
       signal: new AbortController().signal,
       progress: () => {},
     });
-    return { fed, phonemes: rendered.phonemes, audio: rendered.audio };
+    return { fed, phonemes: rendered.phonemes, audio: rendered.audio, lead: rendered.lead };
   };
 
   const cat = () =>
@@ -1128,9 +1128,21 @@ describe("voicebank handling that matches OpenUtau", () => {
     expect(sung(row(["cat"], { 0: { index: 1 } }))).toEqual(["a t"]);
     const alone = buildPhraseSequence(row(["+", "cat"]), 48000, 86, vb).notePhonemes;
     expect([alone[0].unrecognized, alone[1].phonemes]).toEqual(["+", ["k", "a", "t"]]);
-    // Notes of a chord sing the same syllable: the word does not go on at the same time.
-    const chord = [note("hello", 0, 24000, { language: "en" }), note("+", 0, 24000), note("+", 24000, 48000)];
-    expect(sung(chord)).toEqual(["h e l", "", "o"]);
+    // Every note of a chord has the same lyric, which is sung once, up to the end of the last note that holds it.
+    const en = { language: "en" };
+    const chord = [note("hello", 0, 24000, en), note("hello", 0, 24000, en), note("+", 24000, 48000), note("+", 24000, 48000), note("+~", 48000, 60000), note("+~", 48000, 72000)];
+    expect(sung(chord)).toEqual(["h e l", "", "o", "", "", ""]);
+    const cs = buildPhraseSequence(chord, 48000, vb.config.durFrameHz, vb);
+    const ct = resolveTiming(chord, cs, alignPredictedDurations(cs, [40, 6, 80, 20, 50], vb.config.durFrameHz), 48000, vb.config.frameHz, 72000);
+    expect(ct.phonemes.map((p) => [p.phoneme, p.end])).toEqual([["h", 0], ["e", 19200], ["l", 24000], ["o", 72000]]);
+    expect(Array.from(ct.noteRest)).toEqual([1, 0, 0, 0, 0, 1]);
+    // The word does not go on at the same time, either.
+    expect(sung([note("hello", 0, 24000, en), note("+", 0, 24000), note("+", 24000, 48000)])).toEqual(["h e l", "", "o"]);
+    // Two words that start together each have the whole time of their notes.
+    const both = [note("cat", 0, 48000, en), note("hello", 0, 24000, en), note("+~", 24000, 72000)];
+    const bs = buildPhraseSequence(both, 48000, vb.config.durFrameHz, vb);
+    const bt = resolveTiming(both, bs, alignPredictedDurations(bs, [40, 6, 90, 5, 5, 60, 10, 30], vb.config.durFrameHz), 48000, vb.config.frameHz, 72000);
+    expect(bt.phonemes.filter((p) => p.phoneme === "t" || p.phoneme === "o").map((p) => p.end)).toEqual([48000, 72000]);
   });
 
   it("keeps a note with an unknown lyric silent, and names the lyric", async () => {
@@ -1142,12 +1154,24 @@ describe("voicebank handling that matches OpenUtau", () => {
     for (const [text, language] of [["愛", "ja-JP"], ["かx", "ja-JP"], ["hello2", "zh-CN"], ["hat", "zh-CN"], ["123", "en-US"], ["-", "en-US"], ["ー", "ja-JP"], ["!", "ja-JP"]])
       expect(sing(text, language)).toBe(`?${text}`);
     // These are known: a sign after the lyric, several kana, the rules for English, phonemes, silence, and no lyric.
+    expect(["br、", "breath!", "AP。", "SP、", "R。", ".sil", "k♪"].map((w) => sing(w, "ja-JP"))).toEqual(["AP", "AP", "AP", "SP", "SP", "SP", "k"]);
     expect(["か♪", "かーけ", "か〜。"].map((w) => sing(w, "ja-JP"))).toEqual(["k a", "k a a k e", "k a"]);
     expect([sing("tat", "en-US"), sing("k a", "zh-CN"), sing("SP", "zh-CN"), sing("", "ja-JP")]).toEqual(["?tat", "k a", "SP", "a"]);
+
+    // An apostrophe and a hyphen belong to a word. Other signs do not.
+    const apostrophe = await load({ "phonemes.txt": "SP\nAP\na\nk\n", "dsdur/dsdict.yaml": "entries:\n  - { grapheme: k'a, phonemes: [k, a] }\n  - { grapheme: a-k, phonemes: [a, k] }\n" });
+    const signs = buildPhraseSequence(["“k'a”~", "a-k…"].map((w, i) => note(w, i * 24000, (i + 1) * 24000, { language: "zh" })), 48000, 86, apostrophe);
+    expect(signs.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["a", "k"]]);
 
     const { fed, phonemes } = await runPhrase(vb, { acoustic: { inputs: ["tokens", "f0"], outputs: { mel: 0 } } }, row(["cat", "zzz", "cat"]));
     expect(phonemes!.map((p) => p.phoneme)).toEqual(["k", "a", "t", "?zzz", "k", "a", "t"]);
     expect(fed.acoustic.tokens[4]).toBe(0); // SP
+    // PaddedNoteTimeline: silence is a rest, with the pitch of the nearest notes, and so is a note that prolongs it.
+    const silent = row(["cat", "zzz", "+~", "cat"]);
+    [60, 79, 81, 62].forEach((p, i) => (silent[i].pitch = p));
+    const seq = buildPhraseSequence(silent, 48000, 86, vb);
+    const t = resolveTiming(silent, seq, defaultTokenDurations(seq), 48000, 86, 96000);
+    expect([Array.from(t.noteRest), Array.from(t.noteMidi)]).toEqual([[1, 0, 1, 1, 0, 1], [60, 60, 60, 62, 62, 62]]);
   });
 
   it("scales the finished sound to the loudness of each note", async () => {
@@ -1164,11 +1188,28 @@ describe("voicebank handling that matches OpenUtau", () => {
     for (let i = 1; i < audio.length; i++) jump = Math.max(jump, Math.abs(audio[i] - audio[i - 1]));
     expect(jump).toBeLessThan(0.001);
 
+    // A ramp that the next note interrupts goes on from where it is, and the order of the notes does not matter.
+    const short = [note("a", 480, 24000), note("a", 0, 480)];
+    [0.65, 1.3].forEach((v, i) => (short[i].velocity = v));
+    const base = { ...note("a", -9600, 0), velocity: 0.65 };
+    const ramped = new Float32Array(4800).fill(1);
+    applyNoteLoudness(ramped, [base, ...short], [], 960, 48000);
+    expect([ramped[960], ramped[1440], ramped[1920], ramped[2400]].map((g) => +g.toFixed(3))).toEqual([1, 1.5, 1.25, 1]);
+
     // From the first sample on, and nothing changes without marks.
     const vb = await words();
     const models = { vocoder: { inputs: ["mel", "f0"], outputs: { waveform: Array.from({ length: 60000 }, () => 0.5) } } };
     const sound = async (velocity: number) => (await runPhrase(vb, models, [{ ...notes[0], velocity }])).audio[0];
     const [normal, soft] = [await sound(0.65), await sound(0.325)];
     expect([normal[30000], soft[30000], soft[100] / normal[100]].map((x) => +x.toFixed(3))).toEqual([0.5, 0.25, 0.5]);
+    // The change comes with the note, whose place in the sound is after the lead. The noise stays as it is.
+    const noisy = { ...models, acoustic: { inputs: ["f0", "noise", "gender"], outputs: { mel: 0 } } };
+    const two = (velocity: number) => [{ ...note("a", 0, 24000), velocity: 0.65 }, { ...note("a", 24000, 48000), velocity }];
+    const loud = await runPhrase(vb, noisy, two(1.3), { GENDER: 1 });
+    const even = await runPhrase(vb, noisy, two(0.65), { GENDER: 1 });
+    expect(loud.audio[0].findIndex((x, i) => Math.abs(x - even.audio[0][i]) > 1e-4) - 24000 - loud.lead).toBeLessThan(3);
+    expect(loud.audio[0].findIndex((x, i) => Math.abs(x - even.audio[0][i]) > 1e-4)).toBeGreaterThanOrEqual(24000 + loud.lead);
+    expect(loud.fed.acoustic.noise.every((x, i) => x === even.fed.acoustic.noise[i])).toBe(true);
+    expect(loud.fed.acoustic.gender[0]).toBeLessThan(0); // GENC: positive shifts the formants down
   });
 });

@@ -301,16 +301,22 @@ export function resolveTiming(
       rawNoteSegs.push({ endSec: firstNoteStartSec, midi: notes[0].pitch, rest: 1 });
     }
     let prevEndSec = Math.max(originSec, firstNoteStartSec);
+    let rest = 1;
     for (let i = 0; i < notes.length; i++) {
       const n = notes[i];
+      const { phonemes, vowels } = seq.notePhonemes[i];
+      const held = i > 0 && phonemes.length === 0;
+      if (held && n.end / sampleRate <= prevEndSec) continue; // a note of the same chord
+      // A note without a voiced vowel is a rest, and so are the notes that prolong it.
+      if (!held) rest = phonemes.some((p, k) => vowels[k] && p !== "SP" && p !== "AP") ? 0 : 1;
       const nStartSec = Math.max(prevEndSec, n.start / sampleRate);
       // A held vowel goes on over a gap before the note that prolongs it.
-      if (i > 0 && seq.notePhonemes[i].phonemes.length === 0) rawNoteSegs.at(-1)!.endSec = prevEndSec = nStartSec;
+      if (held) rawNoteSegs.at(-1)!.endSec = prevEndSec = nStartSec;
       const nEndSec = Math.max(nStartSec + 1 / frameHz, n.end / sampleRate);
       if (nStartSec - prevEndSec >= 1 / frameHz) {
         rawNoteSegs.push({ endSec: nStartSec, midi: n.pitch, rest: 1 });
       }
-      rawNoteSegs.push({ endSec: nEndSec, midi: n.pitch, rest: 0 });
+      rawNoteSegs.push({ endSec: nEndSec, midi: n.pitch, rest });
       prevEndSec = nEndSec;
     }
     if (totalEndSec > prevEndSec + 0.5 / frameHz) {
