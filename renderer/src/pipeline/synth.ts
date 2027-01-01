@@ -358,7 +358,7 @@ export async function synthesizePhrase(
     }
   }
   if (aNames.has("noise")) {
-    const rng = new DeterministicRng(hashSeed(config.acousticPath, request.state?.seed ?? 0));
+    const rng = new DeterministicRng(hashSeed(config.acousticPath, constantParam(request.parameters, PARAM.SEED, 0)));
     acousticFeeds.noise = new ort.Tensor("float32", rng.fillNormal(new Float32Array(T * config.numMelBins)), [1, T, config.numMelBins]);
   }
   if (aNames.has("spk_embed")) {

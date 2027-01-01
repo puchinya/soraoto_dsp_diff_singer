@@ -140,8 +140,9 @@ window.runRendererTest = async ({ disableWebGpu = false } = {}) => {
           { id: 2, control_hz: 100, values: [0] },
           { id: 3, control_hz: 100, values: [1] },
           { id: 8, control_hz: 100, values: [10] },
+          { id: 16, control_hz: 100, values: [123] },
         ],
-        state: { voicebank: "mini.zip", seed: 123 },
+        state: { voicebank: "mini.zip" },
       },
     });
   });

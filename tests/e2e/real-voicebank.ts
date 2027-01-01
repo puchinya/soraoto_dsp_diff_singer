@@ -133,7 +133,7 @@ window.runRealVoicebank = async ({ hasVocoder }) => {
         const fresh = await create(host);
         await fresh.render(data.req2, tools);
         const again = await fresh.render(data.req1, tools);
-        const other = await fresh.render({ ...data.req1, state: { ...data.req1.state, seed: 43 } }, tools);
+        const other = await fresh.render({ ...data.req1, parameters: data.req1.parameters.map((p) => (p.id === 16 ? { ...p, values: [43] } : p)) }, tools);
         const isFirst = (r) => r.audio[0].length === r1.audio[0].length && r.audio[0].every((x, i) => x === r1.audio[0][i]);
         const same = isFirst(again);
         const seeded = !isFirst(other);
@@ -193,12 +193,13 @@ window.runRealVoicebank = async ({ hasVocoder }) => {
   const sr = 48000;
   const notes1 = makeNotes(["さ", "く", "ら", "の", "は", "な", "が", "さ"], [64, 67, 69, 67, 71, 69, 67, 64], sr);
   const notes2 = makeNotes(["そ", "ら", "の", "う", "た", "を", "う", "た"], [67, 69, 71, 72, 71, 69, 67, 64], sr);
-  const state = { voicebank: "Chiaki.zip", ...(hasVocoder && { vocoder: "pc_nsf_hifigan.oudep" }), seed: 42 };
+  const state = { voicebank: "Chiaki.zip", ...(hasVocoder && { vocoder: "pc_nsf_hifigan.oudep" }) };
   const params = [
     { id: 2, control_hz: 100, values: [0] },
     { id: 3, control_hz: 100, values: [1] },
     { id: 8, control_hz: 100, values: [20] },
     { id: 9, control_hz: 100, values: [1] },
+    { id: 16, control_hz: 100, values: [42] },
   ];
 
   const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" })), { type: "module" });

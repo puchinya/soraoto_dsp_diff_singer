@@ -361,7 +361,6 @@ fn song_state_roundtrips_and_validates() {
         vocoder: Some(voc),
         speaker: SmallStr::from_str("whisper"),
         speaker_b: SmallStr::from_str("power"),
-        seed: Some(42),
     };
     let bytes = encoded(|w| write_song_state(&state, w));
     let mut problems = 0;
@@ -466,34 +465,18 @@ fn a_needed_vocoder_is_chosen_at_once() {
 }
 
 #[test]
-fn takes_count_up_and_down() {
-    let mut p = DiffSinger::create(false);
-    let mut step = |from: Option<u32>, command| {
-        p.song.seed = from;
-        run(&mut p, command, &[]).unwrap();
-        (p.song.seed, p.state_changed)
-    };
-    assert_eq!(step(None, CMD_NEXT_TAKE), (Some(1), true));
-    assert_eq!(step(Some(1), CMD_PREVIOUS_TAKE), (None, true));
-    assert_eq!(step(None, CMD_PREVIOUS_TAKE), (None, false));
-    assert_eq!(step(Some(MAX_SEED as u32), CMD_NEXT_TAKE), (Some(MAX_SEED as u32), false));
-    assert_eq!(step(Some(9), CMD_RESET_TAKE), (None, true));
-}
-
-#[test]
 fn the_status_area_tells_what_is_chosen_and_missing() {
     let mut p = DiffSinger::create(false);
-    run(&mut p, CMD_NEXT_TAKE, &[]).unwrap();
+    run(&mut p, CMD_CHOOSE_SPEAKER, &[]).unwrap();
     assert!(!said(&p).contains(&"status".to_string()), "nothing to draw on");
     open(&mut p, "ja-JP");
     assert!(said(&p).contains(&"音源が選ばれていません。音源を追加するか、「音源を選ぶ」を押してください。".to_string()));
 
     let mut p = with_bank(bank_of(&[CONFIG, MODEL, COLORS]));
     p.song.speaker = SmallStr::from_str("whisper");
-    p.song.seed = Some(MAX_SEED as u32);
     open(&mut p, "ja");
     let all = said(&p);
-    for text in ["音源: S.zip", "話者: 02: Whisper", "ブレンド話者: なし", "ボコーダ: なし", "歌い方の番号: 2147483647", "この音源にはボコーダが入っていません。外部ボコーダを追加して選んでください。"] {
+    for text in ["音源: S.zip", "話者: 02: Whisper", "ブレンド話者: なし", "ボコーダ: なし", "この音源にはボコーダが入っていません。外部ボコーダを追加して選んでください。"] {
         assert!(all.contains(&text.to_string()), "{text}: {all:?}");
     }
     p.song.speaker = SmallStr::from_str("gone");
@@ -503,7 +486,7 @@ fn the_status_area_tells_what_is_chosen_and_missing() {
     let mut p = with_bank(bank_of(&[CONFIG, MODEL, VOCODER[0], VOCODER[1]]));
     open(&mut p, "en");
     let all = said(&p);
-    for text in ["Speaker: Default of the voicebank", "Vocoder: In the voicebank", "Take number: 0 (default)", "All needed files are here."] {
+    for text in ["Speaker: Default of the voicebank", "Vocoder: In the voicebank", "All needed files are here."] {
         assert!(all.contains(&text.to_string()), "{text}: {all:?}");
     }
     p.song.vocoder = NamedFile::new("v.zip", 1);

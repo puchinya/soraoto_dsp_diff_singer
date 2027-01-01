@@ -13,7 +13,7 @@ const ROW: f64 = 20.0;
 /// Where the values begin.
 const VALUES: f64 = 100.0;
 const SIZE: f64 = 12.0;
-const ROWS: usize = 5;
+const ROWS: usize = 4;
 const WARN: u32 = 0xe08a_00ff;
 /// Text beside the area for screen readers and for what does not fit.
 type Words = SmallStr<320>;
@@ -126,24 +126,11 @@ impl Status<'_> {
             [] if self.bank.health == Health::Good => say("1人（話者の区別なし）", "The only one"),
             _ => say("音源の既定", "Default of the voicebank"),
         };
-        let seed = self.song.seed.unwrap_or(0);
-        let mut number = Words::empty();
-        let mut digit = 1_000_000_000;
-        while digit > 0 {
-            if seed >= digit || digit == 1 {
-                number.push((b'0' + (seed / digit % 10) as u8) as char);
-            }
-            digit /= 10;
-        }
-        if seed == 0 {
-            number.push_str(say("（既定）", " (default)"));
-        }
         [
             (say("音源", "Voicebank"), words(self.song.voicebank.as_ref().map_or(say("未選択", "Not chosen"), |f| f.name()))),
             (say("話者", "Speaker"), self.song.speaker.as_ref().map_or(words(usual), |n| speaker(n.as_str()))),
             (say("ブレンド話者", "Blend speaker"), self.song.speaker_b.as_ref().map_or(words(say("なし", "None")), |n| speaker(n.as_str()))),
             (say("ボコーダ", "Vocoder"), words(self.song.vocoder.as_ref().map_or(bundled, |f| f.name()))),
-            (say("歌い方の番号", "Take number"), number),
         ]
     }
 
@@ -201,7 +188,7 @@ impl Status<'_> {
             w.text("y");
             w.f64(y);
         };
-        for (i, (id, (label, value))) in ["voicebank", "speaker", "speaker_b", "vocoder", "seed"].iter().zip(&rows).enumerate() {
+        for (i, (id, (label, value))) in ["voicebank", "speaker", "speaker_b", "vocoder"].iter().zip(&rows).enumerate() {
             let mut all = Words::from_str(label).unwrap_or_default();
             all.push_str(": ");
             all.push_str(value.as_str());

@@ -81,22 +81,21 @@ const e = start();
 assert.match(labels(open(e)).at(-1)!, /音源が選ばれていません/);
 let out = e.run("choose_voicebank", [[file("bare.zip")]]);
 assert.deepEqual(out.actions, [{ kind: "state_changed", target: "song" }]);
-assert.deepEqual(labels(out), ["音源: bare.zip", "話者: 音源の既定", "ブレンド話者: なし", "ボコーダ: なし", "歌い方の番号: 0（既定）", "この音源にはボコーダが入っていません。外部ボコーダを追加して選んでください。"]);
+assert.deepEqual(labels(out), ["音源: bare.zip", "話者: 音源の既定", "ブレンド話者: なし", "ボコーダ: なし", "この音源にはボコーダが入っていません。外部ボコーダを追加して選んでください。"]);
 const speakers = items(e.run("choose_speaker", []));
 assert.equal(speakers.length, COLORS + 1);
 assert.deepEqual(speakers[COLORS], { id: COLORS, label: "63: 声63", checked: false, enabled: true });
 assert.equal(labels(choose(e, 2))[1], "話者: 01: 声1");
 assert.equal(labels(e.run("choose_vocoder", [[file("v.oudep", "vocoders")]])).at(-1), "必要なファイルがそろっています。");
-assert.equal(labels(e.run("next_take", []))[4], "歌い方の番号: 1");
-assert.deepEqual(song(e), { seed: 1, speaker: "embeds/voice1", vocoder: "v.oudep", voicebank: "bare.zip" });
+assert.deepEqual(song(e), { speaker: "embeds/voice1", vocoder: "v.oudep", voicebank: "bare.zip" });
 
 // Another instance takes the files and the state of the song, as after an undo or in the next session.
 const again = start([file("bare.zip"), file("v.oudep", "vocoders")], e.state("song"));
-assert.deepEqual(labels(open(again, "en", 316)), ["Voicebank: bare.zip", "Speaker: 01: 声1", "Blend speaker: None", "Vocoder: v.oudep", "Take number: 1", "All needed files are here."]);
+assert.deepEqual(labels(open(again, "en", 316)), ["Voicebank: bare.zip", "Speaker: 01: 声1", "Blend speaker: None", "Vocoder: v.oudep", "All needed files are here."]);
 out = again.run("choose_voicebank", [[file("bare.zip"), file("full.zip")]]);
 assert.deepEqual(items(out).map((i) => i.checked), [true, false]);
 choose(again, 2);
-assert.deepEqual(song(again), { seed: 1, vocoder: "v.oudep", voicebank: "full.zip" });
+assert.deepEqual(song(again), { vocoder: "v.oudep", voicebank: "full.zip" });
 assert.equal(items(again.run("choose_vocoder", [[file("v.oudep", "vocoders")]]))[0].label, "(Vocoder in the voicebank)");
 assert.equal(labels(choose(again, 0))[3], "Vocoder: In the voicebank");
 

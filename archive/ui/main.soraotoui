@@ -13,9 +13,7 @@ ui DiffSinger {
       choose_speaker: "話者を選ぶ"
       choose_speaker_b: "ブレンド話者"
       choose_vocoder: "ボコーダを選ぶ"
-      next_take: "次の歌い方"
-      previous_take: "前の歌い方"
-      reset_take: "既定の歌い方"
+      seed_hint: "番号を変えると、同じ音符を別の歌い方で歌います。0 から 999999 まで選べます。"
       tab_voice: "基本"
       tab_expression: "表現"
       tab_detail: "詳細"
@@ -24,6 +22,7 @@ ui DiffSinger {
       p_gender: "ジェンダー"
       p_velocity: "発声の速さ"
       p_language: "歌詞の言語"
+      p_seed: "歌い方の番号"
       p_breathiness: "息の量"
       p_tension: "声の張り"
       p_energy: "声の強さ"
@@ -47,9 +46,7 @@ ui DiffSinger {
       choose_speaker: "Choose Speaker"
       choose_speaker_b: "Blend Speaker"
       choose_vocoder: "Choose Vocoder"
-      next_take: "Next Take"
-      previous_take: "Previous Take"
-      reset_take: "Default Take"
+      seed_hint: "Another number sings the same notes in another way. Choose from 0 to 999999."
       tab_voice: "Voice"
       tab_expression: "Expression"
       tab_detail: "Details"
@@ -58,6 +55,7 @@ ui DiffSinger {
       p_gender: "Gender"
       p_velocity: "Velocity"
       p_language: "Lyrics language"
+      p_seed: "Take number"
       p_breathiness: "Breathiness"
       p_tension: "Tension"
       p_energy: "Energy"
@@ -75,7 +73,7 @@ ui DiffSinger {
 
   column {
     gap: 12  padding: 12
-    canvas status { label: @status  height: 148 }
+    canvas status { label: @status  height: 128 }
     when empty(voicebanks) {
       note @empty_voicebanks { kind: info }
       button { label: @add_voicebank  run: [import(voicebanks), choose_voicebank(voicebanks)] }
@@ -100,12 +98,7 @@ ui DiffSinger {
       voice {
         title: @tab_voice
         row { gap: 12  knob level { label: @p_level }  knob gender { label: @p_gender }  knob velocity { label: @p_velocity }  select language { label: @p_language } }
-        row {
-          gap: 8  wrap: true
-          button { label: @previous_take  run: previous_take() }
-          button { label: @next_take  run: next_take() }
-          button { label: @reset_take  run: reset_take() }
-        }
+        row { gap: 12  number seed { label: @p_seed  hint: @seed_hint } }
       }
       expression {
         title: @tab_expression

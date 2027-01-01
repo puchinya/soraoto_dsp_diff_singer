@@ -24,7 +24,7 @@ use soraoto_plugin_sdk::{
 use crate::{
     archive::RandomRead,
     screen::{Area, Language, Status, CANVAS},
-    state::{check_song_state, decode_song_state, write_song_state, NamedFile, SmallStr, SongState, MAX_SEED},
+    state::{check_song_state, decode_song_state, write_song_state, NamedFile, SmallStr, SongState},
     voicebank::{inspect_vocoder, Health, Voicebank},
 };
 
@@ -42,9 +42,6 @@ const CMD_CHOOSE_VOICEBANK: usize = 0;
 const CMD_CHOOSE_SPEAKER: usize = 1;
 const CMD_CHOOSE_VOCODER: usize = 2;
 const CMD_CHOOSE_SPEAKER_B: usize = 3;
-const CMD_NEXT_TAKE: usize = 4;
-const CMD_PREVIOUS_TAKE: usize = 5;
-const CMD_RESET_TAKE: usize = 6;
 
 /// ID of the menu item that chooses nothing, before the files or speakers from 1.
 const ITEM_NONE: u32 = 0;
@@ -202,12 +199,6 @@ impl DiffSinger {
     fn open_menu(&mut self, menu: Menu) {
         self.menu = Some(menu);
         self.show_menu = true;
-    }
-
-    fn take(&mut self, seed: u32) {
-        let next = Some(seed).filter(|s| *s != 0);
-        self.state_changed = next != self.song.seed;
-        self.song.seed = next;
     }
 
     /// Whether the voicebank is known to have no vocoder.
@@ -422,9 +413,6 @@ impl Plugin for DiffSinger {
                     _ => self.open_menu(Menu::Vocoder),
                 }
             }
-            CMD_NEXT_TAKE => self.take((self.song.seed.unwrap_or(0) + 1).min(MAX_SEED as u32)),
-            CMD_PREVIOUS_TAKE => self.take(self.song.seed.unwrap_or(0).saturating_sub(1)),
-            CMD_RESET_TAKE => self.take(0),
             _ => return Err(E_INVALID_ARGUMENT),
         }
         self.draw = true;

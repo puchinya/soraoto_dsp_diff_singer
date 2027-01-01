@@ -631,6 +631,36 @@
    "function": null,
    "display_precision": null,
    "description": "Blends the primary speaker embedding toward the secondary speaker (speaker_b) per frame."
+  },
+  {
+   "id": 16,
+   "path": "seed",
+   "name": "Take Number",
+   "unit_id": 0,
+   "type": "int",
+   "unit": "none",
+   "default": 0,
+   "min": 0,
+   "max": 999999,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "step",
+   "automation": "none",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Seed of the random numbers of the models; another number sings the same notes in another way."
   }
  ],
  "controllers": [],
@@ -664,7 +694,8 @@
    12,
    13,
    14,
-   15
+   15,
+   16
   ],
   "control_hz": 100,
   "timeout_ms": 120000,
@@ -709,15 +740,6 @@
     "description": "Optional secondary speaker blended with speaker using speaker_mix.",
     "min": null,
     "max": null,
-    "values": null,
-    "required": false
-   },
-   {
-    "path": "seed",
-    "type": "int",
-    "description": "Seed of the random numbers of the models.",
-    "min": 0.0,
-    "max": 2147483647.0,
     "values": null,
     "required": false
    }
@@ -795,36 +817,12 @@
    "parameters": [],
    "result": "none",
    "timeout_ms": 5000
-  },
-  {
-   "id": "next_take",
-   "name": "Next take",
-   "description": "Adds 1 to seed in the song state, so that the models sing the same notes in another way.",
-   "parameters": [],
-   "result": "none",
-   "timeout_ms": 5000
-  },
-  {
-   "id": "previous_take",
-   "name": "Previous take",
-   "description": "Takes 1 from seed in the song state.",
-   "parameters": [],
-   "result": "none",
-   "timeout_ms": 5000
-  },
-  {
-   "id": "reset_take",
-   "name": "Reset take",
-   "description": "Puts seed in the song state back to its default.",
-   "parameters": [],
-   "result": "none",
-   "timeout_ms": 5000
   }
  ],
  "canvases": [
   {
    "id": "status",
-   "description": "Shows the voicebank, speakers, vocoder and seed in use, and what is missing.",
+   "description": "Shows the voicebank, speakers and vocoder in use, and what is missing.",
    "parameters": [],
    "queues": []
   }
