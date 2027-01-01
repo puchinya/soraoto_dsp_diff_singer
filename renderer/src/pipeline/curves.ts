@@ -125,7 +125,7 @@ export function scaleOpenUtauGender(gender: number, keyShiftRange: readonly [num
   return 0;
 }
 
-/** Loudness of a note without marks (mf, soraotoDSL §8), at which the voice keeps its level. */
+/** Loudness of a note without marks (mf, Soraoto DSL §8), at which the voice keeps its level. */
 const NORMAL_LOUDNESS = 0.65;
 const LOUDNESS_RAMP_SEC = 0.02;
 

@@ -3,7 +3,7 @@
 **状態:** 規範  
 **上位仕様:** `soraoto_dsl` の `docs/specs/soraotoDSL/`（§22 パッケージ、§24 descriptor、§31.16 合成器、§39.7 歌、§69–70 専用 GUI・ステート・ファイル枠）
 
-この文書は、`soraoto_dsp_diff_singer` が提供する DiffSinger プラグインの外から観察できる動作と公開の契約（WHAT）を定める。共通の soraotoDSL と Plugin ABI 1.0 の意味は再定義しない。
+この文書は、`soraoto_dsp_diff_singer` が提供する DiffSinger プラグインの外から観察できる動作と公開の契約（WHAT）を定める。共通の Soraoto DSL と Plugin ABI 1.0 の意味は再定義しない。
 
 ---
 
@@ -202,7 +202,7 @@
 
 ### 6.4 出力音声と再現性
 
-- 合成した音に、音符の強さ（`velocity`、soraotoDSL の `!` と `dynamics`）を音量として掛ける。倍率は `強さ / 0.65` とし、既定の `mf` で元の音量になる。強さは音符の最初の音素の始まり（音素のない音符では音符の始まり）から変わり、20 ms で滑らかにつなぐ。声質と、モデルへの入力（乱数を含む）は変えない。
+- 合成した音に、音符の強さ（`velocity`、Soraoto DSL の `!` と `dynamics`）を音量として掛ける。倍率は `強さ / 0.65` とし、既定の `mf` で元の音量になる。強さは音符の最初の音素の始まり（音素のない音符では音符の始まり）から変わり、20 ms で滑らかにつなぐ。声質と、モデルへの入力（乱数を含む）は変えない。
 - 出力音声はモノラル（1 チャンネル `Float32Array`）、サンプルレートは `request.sample_rate` に一致させ、すべてのサンプルが有限値でなければならない。
 - 先行子音による開始前の発音長を `lead` サンプル（`0 <= lead <= 10 * sample_rate`）として返す。
 - 出力長は `lead + request.length + 30 * sample_rate` を超えてはならない。極端な `phoneme_offsets` で超える分は切り捨てる。
