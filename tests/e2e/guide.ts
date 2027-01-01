@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogEntry } from "../../../soraoto_dsl/engine/compiler/catalog.ts";
 import { compile } from "../../../soraoto_dsl/engine/compiler/index.ts";
+import { syllables } from "../../../soraoto_dsl/engine/compiler/lyrics.ts";
 import { descriptorOf } from "../../../soraoto_dsl/engine/host/descriptor.ts";
 import { agentTools } from "../../../soraoto_dsl/web-player/src/core/agent.ts";
 import { memoryDatabase } from "../../../soraoto_dsl/web-player/src/core/database.ts";
@@ -44,7 +45,7 @@ assert.deepEqual(
 assert.deepEqual(table("`state` のキー").map((r) => code(r[0])).sort(), entry.schema!.song.map((f) => f.path).sort());
 assert.deepEqual(table("コマンド").map((r) => code(r[0])).sort(), entry.commands!.map((c) => c.id).sort());
 
-// What a parameter needs to do something is known only to the code, so the list here is the one to keep right (docs/specs §4, §6.1).
+// What a parameter needs to do something is known only to the code, so the list here is the one to keep right (docs/specs §4).
 const NEEDS: Record<string, string> = {
   ...Object.fromEntries(["level", "steps", "language", "seed"].map((p) => [p, "すべて"])),
   ...Object.fromEntries(["gender", "velocity", "breathiness", "tension", "energy", "voicing", "depth", "pitch_steps", "variance_steps", "pitch_expr"].map((p) => [p, "音源による"])),
@@ -75,8 +76,9 @@ for (const e of errors) for (const part of e.split("…")) assert(sources.includ
 
 // Words in 「」 are on the screen, or in the guide itself.
 const words = readFileSync(path.join(root, "archive/ui/main.soraotoui"), "utf8").split("    en {")[0];
-const own = new Set(["は", "へ", "音源による", "ボコーダによる", "オートメーション", "できる", "AI がコマンドで選ぶ"]);
-for (const [, w] of guide.matchAll(/「([^」]+)」/g)) assert(own.has(w) || words.includes(`: "${w}"`) || words.includes(`: "${w} (`), `「${w}」 is not on the screen`);
+const menus = readFileSync(path.join(root, "src/lib.rs"), "utf8");
+const own = new Set(["は", "へ", "音源による", "ボコーダによる", "オートメーション", "できる"]);
+for (const [, w] of guide.matchAll(/「([^」]+)」/g)) assert(own.has(w) || words.includes(`: "${w}"`) || words.includes(`: "${w} (`) || menus.includes(`say("${w}", `), `「${w}」 is not on the screen`);
 
 const kinds = (what: string) => [...guide.match(new RegExp(`${what}（([^）]*)）`))![1].matchAll(/`\.(\w+)`/g)].map((m) => m[1]);
 assert.deepEqual([kinds("- 音源"), kinds("外部ボコーダ")], entry.slots!.map((s) => s.extensions));
@@ -94,6 +96,12 @@ for (const text of examples) {
 const pieces = `import plugin DiffSinger from "${MODULE}"\ntrack Vocal { sound: DiffSinger  performance: vocal { language: "ja-JP" } }\nsection A 2 {\n  Vocal { @4 c4{ phoneme_offsets: [-30ms, 10ms] } d!0.8 e!0.5 f{ pitch_curve: curve { 0st -> 0.6st } } | c4 d e f | }\n  Vocal.lyrics { "今日{きょう} は{わ} へ{え} _ 今{きょ}{う} 你{ni} ら" }\n  Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }\n}`;
 for (const piece of ["今日{きょう}", "は{わ}", "へ{え}", "今{きょ}{う}", "你{ni}", "!0.5", "{ pitch_curve: curve { 0st -> 0.6st } }", "{ phoneme_offsets: [-30ms, 10ms] }", "!0.8", "Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }"]) assert(guide.includes(piece) && pieces.includes(piece), piece);
 assert.deepEqual(compile(pieces, { catalog: {}, plugin: () => entry }).diagnostics, []);
+// How many notes the words take, and what is sung on each
+for (const [words, sung] of Object.entries({ "今日{きょう}": ["きょう"], "今{きょ}{う}": ["きょ", "う"], "食{た}べる": ["た", "べ", "る"], "食べる{たべる}": ["食", "べ", "たべる"], "きゃっんー": ["きゃ", "っ", "ん", "ー"] })) {
+  if (words !== "きゃっんー") assert(guide.includes(`\`${words}\``), words);
+  assert.deepEqual(syllables(words, () => assert.fail(words)).map((s) => s.reading || s.surface), sung);
+}
+
 
 // The AI tools, with the song of the guide open and files in the slots
 const database = memoryDatabase(), library = new Library(database), bodies = new Bodies(database);
