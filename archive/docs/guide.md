@@ -26,7 +26,7 @@ OpenUtau 形式の DiffSinger 音源で、歌詞を歌わせる音源プラグ�
 初めは、音源を選ばずにトラックと歌詞を書きます。
 
 ```soraoto
-import plugin DiffSinger from "./Plugins/net.puchinya.soraoto.diff-singer.soraotoplug"
+import plugin DiffSinger from soraoto.dsp.diff-singer
 
 tempo: 120
 meter: 4/4
@@ -47,7 +47,7 @@ arrangement { A }
 次に音源を選ぶと、`state` と `slots` が曲に入ります。
 
 ```soraoto
-import plugin DiffSinger from "./Plugins/net.puchinya.soraoto.diff-singer.soraotoplug"
+import plugin DiffSinger from soraoto.dsp.diff-singer
 
 track Vocal {
   sound: DiffSinger {
@@ -111,7 +111,7 @@ track Vocal {
 - 英語などは、音符ごとに単語を書く。1 つの単語を複数の音符で歌うときは、2 つ目からの音符に `{+}` を書くと、次の音節へ進む。
 
 ```soraoto
-import plugin DiffSinger from "./Plugins/net.puchinya.soraoto.diff-singer.soraotoplug"
+import plugin DiffSinger from soraoto.dsp.diff-singer
 
 track Vocal { sound: DiffSinger  performance: vocal }
 

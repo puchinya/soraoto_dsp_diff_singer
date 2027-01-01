@@ -83,17 +83,17 @@ for (const [, w] of guide.matchAll(/「([^」]+)」/g)) assert(own.has(w) || gui
 const kinds = (what: string) => [...guide.match(new RegExp(`${what}（([^）]*)）`))![1].matchAll(/`\.(\w+)`/g)].map((m) => m[1]);
 assert.deepEqual([kinds("- 音源"), kinds("外部ボコーダ")], entry.slots!.map((s) => s.extensions));
 
-const MODULE = `./Plugins/${d.id}.soraotoplug`;
+const MODULE = `plugin:${d.id}`;
 const examples = [...guide.matchAll(/^```soraoto\n([^]*?)^```$/gm)].map((m) => m[1]);
 assert(examples.length > 0);
 for (const text of examples) {
-  const { song, diagnostics } = compile(/^section/m.test(text) ? text : `${text}\nsection A 1 { }`, { catalog: {}, plugin: (uri) => (uri.endsWith(MODULE.slice(2)) ? entry : undefined) });
+  const { song, diagnostics } = compile(/^section/m.test(text) ? text : `${text}\nsection A 1 { }`, { catalog: {}, plugin: (uri) => (uri === MODULE ? entry : undefined) });
   assert.deepEqual(diagnostics, [], text);
   const sound = song.channels.find((c) => c.name === "Vocal")!.sound!;
   for (const key of Object.keys(sound.state ?? {})) assert(entry.schema!.song.some((f) => f.path === key) && typeof sound.state![key] === "string", key);
 }
 // The short pieces in the text, in a song of their own
-const pieces = `import plugin DiffSinger from "${MODULE}"\ntrack Vocal { sound: DiffSinger  performance: vocal { language: "ja-JP" } }\nsection A 2 {\n  Vocal { @4 c4{ phoneme_offsets: [-30ms, 10ms] } d!0.8 e!0.5 f{ pitch_curve: curve { 0st -> 0.6st } } | c4 d e f | }\n  Vocal.lyrics { "今日{きょう} は{わ} へ{え} _ 今{きょ}{う} 你{ni} ら" }\n  Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }\n}`;
+const pieces = `import plugin DiffSinger from ${d.id}\ntrack Vocal { sound: DiffSinger  performance: vocal { language: "ja-JP" } }\nsection A 2 {\n  Vocal { @4 c4{ phoneme_offsets: [-30ms, 10ms] } d!0.8 e!0.5 f{ pitch_curve: curve { 0st -> 0.6st } } | c4 d e f | }\n  Vocal.lyrics { "今日{きょう} は{わ} へ{え} _ 今{きょ}{う} 你{ni} ら" }\n  Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }\n}`;
 for (const piece of ["今日{きょう}", "は{わ}", "へ{え}", "今{きょ}{う}", "你{ni}", "!0.5", "{ pitch_curve: curve { 0st -> 0.6st } }", "{ phoneme_offsets: [-30ms, 10ms] }", "!0.8", "Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }"]) assert(guide.includes(piece) && pieces.includes(piece), piece);
 assert.deepEqual(compile(pieces, { catalog: {}, plugin: () => entry }).diagnostics, []);
 // How many notes the words take, and what is sung on each

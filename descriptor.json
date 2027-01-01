@@ -1,8 +1,8 @@
 {
  "abi_major": 1,
  "abi_minor": 0,
- "id": "net.puchinya.soraoto.diff-singer",
- "vendor": "soraotoDSL",
+ "id": "soraoto.dsp.diff-singer",
+ "vendor": "soraoto",
  "name": "DiffSinger",
  "homepage": "https://github.com/puchinya/soraoto_dsp_diff_singer",
  "description": "WebGPU DiffSinger singing voice synthesizer for OpenUtau voicebanks.",
