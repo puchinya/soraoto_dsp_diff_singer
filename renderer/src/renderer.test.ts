@@ -1219,7 +1219,16 @@ describe("voicebank handling that matches OpenUtau", () => {
     expect(signs.notePhonemes.map((n) => n.phonemes)).toEqual([["k", "a"], ["a", "k"]]);
 
     const { fed, phonemes } = await runPhrase(vb, { acoustic: { inputs: ["tokens", "f0"], outputs: { mel: 0 } } }, row(["cat", "zzz", "cat"]));
-    expect(phonemes!.map((p) => p.phoneme)).toEqual(["k", "a", "t", "?zzz", "k", "a", "t"]);
+    expect(phonemes!.map((p) => p.phoneme)).toEqual(["k", "a", "t", "zzz", "k", "a", "t"]);
+    expect(phonemes!.map((p) => p.unread)).toEqual([undefined, undefined, undefined, true, undefined, undefined, undefined]);
+    // Offsets of such a note move nothing.
+    const places = (offsets: { index: number; offset: number }[]) => {
+      const moved = row(["cat", "zzz", "cat"]);
+      moved[1].phonemes = offsets;
+      const s = buildPhraseSequence(moved, 48000, 86, vb);
+      return resolveTiming(moved, s, defaultTokenDurations(s), 48000, 86, 72000).phonemes;
+    };
+    expect(places([{ index: 0, offset: 4000 }, { index: 1, offset: -4000 }])).toEqual(places([]));
     expect(fed.acoustic.tokens[4]).toBe(0); // SP
     // PaddedNoteTimeline: silence is a rest, with the pitch of the nearest notes, and so is a note that prolongs it.
     const silent = row(["cat", "zzz", "+~", "cat"]);

@@ -54,6 +54,8 @@ export interface Phoneme {
   end: number;
   base_start: number;
   base_end: number;
+  /** The lyric could not be read: `phoneme` is its reading, and the note is silent (§31.16). */
+  unread?: true;
 }
 
 export interface Rendered {

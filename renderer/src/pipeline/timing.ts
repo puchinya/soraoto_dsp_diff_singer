@@ -126,7 +126,9 @@ export function resolveTiming(
     // Consonants precede the note's nominal start. The other phonemes follow it with their own durations.
     // The other notes of a chord have no phonemes of their own, so their offsets count here too.
     const offsets = notes.slice(noteIdx, next).flatMap((n) => (sameChord(note, n) ? n.phonemes : []));
-    const by = (i: number) => offsets.find((p) => p.index === i)?.offset ?? 0;
+    // A lyric that cannot be read has no phoneme to move.
+    const unread = seq.notePhonemes[noteIdx].unrecognized !== undefined;
+    const by = (i: number) => (unread ? 0 : (offsets.find((p) => p.index === i)?.offset ?? 0));
     const durs = tokenIndices.map((t) => predictedDurSec[t] * sampleRate);
     const sum = (from: number, to: number) => durs.slice(from, to).reduce((a, b) => a + b, 0);
     // The word of a note that starts together with the next one has no time of its own: fill the note instead.
@@ -378,12 +380,13 @@ export function resolveTiming(
   const phonemes: Phoneme[] = placed.map((p) => ({
     note: p.note,
     index: p.index,
-    // The name is the only way to tell the user about a lyric without failing the whole phrase (§31.16).
-    phoneme: seq.notePhonemes[p.note].unrecognized === undefined ? p.phoneme : `?${seq.notePhonemes[p.note].unrecognized}`,
+    phoneme: seq.notePhonemes[p.note].unrecognized ?? p.phoneme,
     start: p.start,
     end: p.end,
     base_start: p.baseStart,
     base_end: p.baseEnd,
+    // A lyric that cannot be read does not fail the phrase (§31.16).
+    ...(seq.notePhonemes[p.note].unrecognized !== undefined && { unread: true as const }),
   }));
 
   return {
