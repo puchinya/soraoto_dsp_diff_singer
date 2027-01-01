@@ -6,6 +6,7 @@
   "scripts": {
     "build:renderer": "node ../scripts/bundle-renderer.ts",
     "test": "vitest run",
+    "test:screen": "node ../tests/e2e/screen.ts",
     "test:webgpu": "node ../tests/e2e/webgpu-poc.ts && node ../tests/e2e/gpu-crash.ts",
     "typecheck": "tsc --noEmit"
   },

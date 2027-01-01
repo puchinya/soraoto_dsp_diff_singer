@@ -36,7 +36,6 @@ export interface DiffSingerState {
   vocoder?: string | null;
   speaker?: string | null;
   speaker_b?: string | null;
-  seed?: number | null;
 }
 
 export interface RenderRequest {
@@ -85,6 +84,7 @@ export const PARAM = {
   PITCH_EXPR: 13,
   TONE_SHIFT: 14,
   SPEAKER_MIX: 15,
+  SEED: 16,
 } as const;
 
 /** Language enum values matching descriptor.json parameter 10 order. */

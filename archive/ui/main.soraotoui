@@ -3,56 +3,113 @@ ui DiffSinger {
   size { width: 520  min_width: 340 }
   text {
     ja {
+      status: "今の設定"
       voicebanks: "音源 (.zip / .ouvb)"
       vocoders: "外部ボコーダ (.zip / .oudep / .onnx)"
-      empty_voicebanks: "OpenUtau 形式の DiffSinger 音源 (.zip / .ouvb) を追加してください。WebGPU 対応ブラウザが必要です。"
+      empty_voicebanks: "OpenUtau 形式の DiffSinger 音源を追加してください。WebGPU 対応ブラウザが必要です。"
+      add_voicebank: "音源を追加 (.zip / .ouvb)"
+      add_vocoder: "外部ボコーダを追加 (.zip / .oudep / .onnx)"
       choose_voicebank: "音源を選ぶ"
       choose_speaker: "話者を選ぶ"
       choose_speaker_b: "ブレンド話者"
       choose_vocoder: "ボコーダを選ぶ"
+      seed_hint: "番号を変えると、同じ音符を別の歌い方で歌います。0 から 999999 まで選べます。"
       tab_voice: "基本"
       tab_expression: "表現"
+      tab_detail: "詳細"
+      detail: "ステップ数を増やすと、細部がよくなることがありますが、合成に時間がかかります。"
+      p_level: "音量"
+      p_gender: "ジェンダー"
+      p_velocity: "発声の速さ"
+      p_language: "歌詞の言語"
+      p_seed: "歌い方の番号"
+      p_breathiness: "息の量"
+      p_tension: "声の張り"
+      p_energy: "声の強さ"
+      p_voicing: "有声度"
+      p_pitch_expr: "ピッチの表現"
+      p_tone_shift: "声域シフト"
+      p_speaker_mix: "ブレンド量"
+      p_steps: "音色のステップ数"
+      p_pitch_steps: "ピッチのステップ数"
+      p_variance_steps: "表現のステップ数"
+      p_depth: "拡散の深さ"
     }
     en {
+      status: "Current settings"
       voicebanks: "Voicebanks (.zip / .ouvb)"
-      vocoders: "External Vocoders (.zip / .oudep / .onnx)"
-      empty_voicebanks: "Add an OpenUtau DiffSinger voicebank (.zip or .ouvb). A WebGPU-capable browser is required."
+      vocoders: "External vocoders (.zip / .oudep / .onnx)"
+      empty_voicebanks: "Add an OpenUtau DiffSinger voicebank. A WebGPU-capable browser is required."
+      add_voicebank: "Add Voicebank (.zip / .ouvb)"
+      add_vocoder: "Add External Vocoder (.zip / .oudep / .onnx)"
       choose_voicebank: "Choose Voicebank"
       choose_speaker: "Choose Speaker"
       choose_speaker_b: "Blend Speaker"
       choose_vocoder: "Choose Vocoder"
+      seed_hint: "Another number sings the same notes in another way. Choose from 0 to 999999."
       tab_voice: "Voice"
       tab_expression: "Expression"
+      tab_detail: "Details"
+      detail: "More steps can improve details, but take longer to render."
+      p_level: "Level"
+      p_gender: "Gender"
+      p_velocity: "Velocity"
+      p_language: "Lyrics language"
+      p_seed: "Take number"
+      p_breathiness: "Breathiness"
+      p_tension: "Tension"
+      p_energy: "Energy"
+      p_voicing: "Voicing"
+      p_pitch_expr: "Pitch expression"
+      p_tone_shift: "Tone shift"
+      p_speaker_mix: "Speaker mix"
+      p_steps: "Acoustic steps"
+      p_pitch_steps: "Pitch steps"
+      p_variance_steps: "Variance steps"
+      p_depth: "Diffusion depth"
     }
   }
-  state tab: [voice, expression]
+  state tab: [voice, expression, detail]
 
   column {
     gap: 12  padding: 12
-    files voicebanks { label: @voicebanks }
-    when empty(voicebanks) { note @empty_voicebanks { kind: info } }
+    canvas status { label: @status  height: 128 }
+    when empty(voicebanks) {
+      note @empty_voicebanks { kind: info }
+      button { label: @add_voicebank  run: [import(voicebanks), choose_voicebank(voicebanks)] }
+    }
     when not empty(voicebanks) {
       row {
-        gap: 8
+        gap: 8  wrap: true
         button { label: @choose_voicebank  run: choose_voicebank(voicebanks) }
-        button { label: @choose_speaker  run: choose_speaker(voicebanks) }
-        button { label: @choose_speaker_b  run: choose_speaker_b(voicebanks) }
+        button { label: @choose_speaker  run: choose_speaker() }
+        button { label: @choose_speaker_b  run: choose_speaker_b() }
       }
+      files voicebanks { label: @voicebanks }
     }
-    files vocoders { label: @vocoders }
+    when empty(vocoders) {
+      button { label: @add_vocoder  run: [import(vocoders), choose_vocoder(vocoders)] }
+    }
     when not empty(vocoders) {
       button { label: @choose_vocoder  run: choose_vocoder(vocoders) }
+      files vocoders { label: @vocoders }
     }
     tabs $tab {
       voice {
         title: @tab_voice
-        row { gap: 12  knob level  knob gender  knob velocity  knob depth }
-        row { gap: 12  select language  number steps  number pitch_steps  number variance_steps }
+        row { gap: 12  knob level { label: @p_level }  knob gender { label: @p_gender }  knob velocity { label: @p_velocity }  select language { label: @p_language } }
+        row { gap: 12  number seed { label: @p_seed  hint: @seed_hint } }
       }
       expression {
         title: @tab_expression
-        row { gap: 12  knob breathiness  knob tension  knob energy  knob voicing }
-        row { gap: 12  knob pitch_expr  knob tone_shift  knob speaker_mix }
+        row { gap: 12  knob breathiness { label: @p_breathiness }  knob tension { label: @p_tension }  knob energy { label: @p_energy }  knob voicing { label: @p_voicing } }
+        row { gap: 12  knob pitch_expr { label: @p_pitch_expr }  knob tone_shift { label: @p_tone_shift }  knob speaker_mix { label: @p_speaker_mix } }
+      }
+      detail {
+        title: @tab_detail
+        note @detail { kind: info }
+        row { gap: 12  number steps { label: @p_steps }  number pitch_steps { label: @p_pitch_steps }  number variance_steps { label: @p_variance_steps } }
+        row { gap: 12  knob depth { label: @p_depth } }
       }
     }
   }

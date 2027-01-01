@@ -6,13 +6,20 @@ use soraoto_plugin_sdk::abi::{
 
 pub const MOST_NAME: usize = 255;
 pub const MOST_SPEAKER: usize = 128;
-pub const MAX_SEED: u64 = 2_147_483_647;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug)]
 pub struct SmallStr<const N: usize> {
     bytes: [u8; N],
     len: usize,
 }
+
+/// What lies after the text does not count.
+impl<const N: usize> PartialEq for SmallStr<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+impl<const N: usize> Eq for SmallStr<N> {}
 
 impl<const N: usize> Default for SmallStr<N> {
     fn default() -> Self {
@@ -39,6 +46,27 @@ impl<const N: usize> SmallStr<N> {
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
         let s = core::str::from_utf8(b).ok()?;
         Self::from_str(s)
+    }
+
+    /// None, with nothing changed, when it does not fit.
+    pub fn push(&mut self, c: char) -> Option<()> {
+        let end = self.len + c.len_utf8();
+        c.encode_utf8(self.bytes.get_mut(self.len..end)?);
+        self.len = end;
+        Some(())
+    }
+
+    pub fn push_str(&mut self, s: &str) -> Option<()> {
+        s.chars().try_for_each(|c| self.push(c))
+    }
+
+    /// `len` is where a character starts.
+    pub fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     pub fn as_str(&self) -> &str {
@@ -71,7 +99,6 @@ pub struct SongState {
     pub vocoder: Option<NamedFile>,
     pub speaker: Option<SmallStr<MOST_SPEAKER>>,
     pub speaker_b: Option<SmallStr<MOST_SPEAKER>>,
-    pub seed: Option<u32>,
 }
 
 pub fn check_song_state(state: &[u8], say: &mut impl FnMut(&str, &str)) {
@@ -99,13 +126,6 @@ pub fn check_song_state(state: &[u8], say: &mut impl FnMut(&str, &str)) {
                     say(key_str, "must be a non-empty speaker name");
                 }
             }
-            b"seed" => {
-                let mut probe = r.clone();
-                let ok = probe.u64().is_some_and(|v| v <= MAX_SEED) || r.clone().null().is_some();
-                if !ok {
-                    say("seed", "must be an integer from 0 to 2147483647");
-                }
-            }
             _ => say(key_str, "is not known"),
         }
         if r.item().is_none() {
@@ -116,8 +136,8 @@ pub fn check_song_state(state: &[u8], say: &mut impl FnMut(&str, &str)) {
 
 pub fn decode_song_state(
     state: &[u8],
-    known_voicebank: Option<NamedFile>,
-    known_vocoder: Option<NamedFile>,
+    voicebanks: &[Option<NamedFile>],
+    vocoders: &[Option<NamedFile>],
 ) -> Result<SongState, i32> {
     let mut r = Reader::new(state);
     let mut map = r.map().ok_or(E_INVALID_ARGUMENT)?;
@@ -134,10 +154,8 @@ pub fn decode_song_state(
                     if name.is_empty() || name.len() > MOST_NAME {
                         return Err(E_INVALID_ARGUMENT);
                     }
-                    match known_voicebank {
-                        Some(f) if f.name().as_bytes() == name => next.voicebank = Some(f),
-                        _ => return Err(E_ASSET_UNAVAILABLE),
-                    }
+                    let known = voicebanks.iter().flatten().find(|f| f.name().as_bytes() == name);
+                    next.voicebank = Some(*known.ok_or(E_ASSET_UNAVAILABLE)?);
                 }
             }
             b"vocoder" => {
@@ -149,10 +167,8 @@ pub fn decode_song_state(
                     if name.is_empty() || name.len() > MOST_NAME {
                         return Err(E_INVALID_ARGUMENT);
                     }
-                    match known_vocoder {
-                        Some(f) if f.name().as_bytes() == name => next.vocoder = Some(f),
-                        _ => return Err(E_ASSET_UNAVAILABLE),
-                    }
+                    let known = vocoders.iter().flatten().find(|f| f.name().as_bytes() == name);
+                    next.vocoder = Some(*known.ok_or(E_ASSET_UNAVAILABLE)?);
                 }
             }
             b"speaker" => {
@@ -179,18 +195,6 @@ pub fn decode_song_state(
                     next.speaker_b = Some(SmallStr::from_bytes(text).ok_or(E_INVALID_ARGUMENT)?);
                 }
             }
-            b"seed" => {
-                if r.clone().null().is_some() {
-                    r.null();
-                    next.seed = None;
-                } else {
-                    let value = r.u64().ok_or(E_INVALID_ARGUMENT)?;
-                    if value > MAX_SEED {
-                        return Err(E_INVALID_ARGUMENT);
-                    }
-                    next.seed = Some(value as u32);
-                }
-            }
             _ => return Err(E_INVALID_ARGUMENT),
         }
     }
@@ -201,18 +205,13 @@ pub fn decode_song_state(
 }
 
 /// Writes canonical Deterministic CBOR map with keys in strictly ascending UTF-8 byte order:
-/// "seed" < "speaker" < "speaker_b" < "vocoder" < "voicebank".
+/// "speaker" < "speaker_b" < "vocoder" < "voicebank".
 pub fn write_song_state(state: &SongState, w: &mut Writer) {
-    let count = state.seed.is_some() as usize
-        + state.speaker.is_some() as usize
+    let count = state.speaker.is_some() as usize
         + state.speaker_b.is_some() as usize
         + state.vocoder.is_some() as usize
         + state.voicebank.is_some() as usize;
     w.map(count);
-    if let Some(seed) = state.seed {
-        w.text("seed");
-        w.u32(seed);
-    }
     if let Some(speaker) = &state.speaker {
         w.text("speaker");
         w.text(speaker.as_str());

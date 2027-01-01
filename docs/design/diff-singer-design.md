@@ -22,7 +22,10 @@ soraoto_dsp_diff_singer/
 ├── src/
 │   ├── lib.rs                  Plugin 実装 (processor / editor)
 │   ├── state.rs                song ステートの CBOR 読み書き・検査
-│   └── zip_inspect.rs          asset_read によるストリーミング ZIP/YAML 検査
+│   ├── archive.rs              asset_read による ZIP の部分読み込みと展開
+│   ├── yaml.rs                 音源の YAML から必要な値だけを読む
+│   ├── voicebank.rs            音源とボコーダの検査（話者・色・ボコーダの有無）
+│   └── screen.rs               状態の表示（canvas）と文言
 ├── renderer/
 │   ├── package.json            onnxruntime-web / esbuild / vitest / @playwright/test
 │   └── src/
@@ -60,18 +63,21 @@ soraoto_dsp_diff_singer/
 - `plugin.wasm` の `process()` は `rendered` 入力バスを読み、`level` パラメータ（線形補間）を乗算して `main` 出力バス（ID `2`）へ書くだけにする。
 - オーディオ計算中は一切の確保・ファイルアクセス・待機を行わず、`can_sleep()` は常に `true` を返す。
 
-### 2.2 `editor` によるストリーミング ZIP 検査（`zip_inspect.rs`）
-- DiffSinger 音源（`.zip` / `.ouvb`）は数百 MiB に及ぶため、WASM のインスタンスメモリへ全体を読み込んではならない。
-- `host::Asset::open(uri)` と `size()` / `read(offset, buf)` を使い、以下の手順で軽量検査する：
-  1. ファイル末尾の最大 65,557 バイトだけを読み、EOCD（End of Central Directory）を特定する。
-  2. Central Directory エントリを走査し、`character.yaml`、`character.txt`、`dsconfig.yaml`、`*.emb` の存在・位置だけを取得する。
-  3. 非圧縮（method 0）の小ファイル（64 KiB 以下）はそのまま読み込み、Deflate（method 8）のテキスト設定ファイルは `no_std` の固定バッファ展開（または必要最小限の展開）で話者名・音源名を抽出する。
-- これにより、固定の数百 KiB の作業領域だけで 1 GiB 級の音源アーカイブを検査できる。
+### 2.2 `editor` による音源の検査（`archive.rs`、`yaml.rs`、`voicebank.rs`）
+- 音源は数百 MiB あるため、全体を読まない。`host::Asset` の `read(offset, buf)` で、次の部分だけを読む。
+  1. ファイル末尾から 4 KiB ずつさかのぼり、EOCD を探す（コメントの上限 65,535 バイトまで）。
+  2. Central Directory を 4 KiB ずつ走査する。すべてのファイルが 1 つのフォルダにあれば、それを除いたパスで探す。
+  3. 設定ファイル（`dsconfig.yaml`、`character.yaml`、`vocoder.yaml`）だけを 16 KiB の領域へ読む。Deflate は `miniz_oxide`（確保なし）で展開する。
+- パスの探し方、話者の照合、ボコーダの有無は、合成器の `zip.ts` と `voicebank.ts` の規則に合わせる。片方を変えたら、もう片方も直す。一致は `tests/e2e/screen.ts` で、同じ音源を両方に読ませて確かめる。画面の警告は、合成のエラーを先に知らせるものだからである。
+- 読めない、または 16 KiB を超える設定ファイルは「分からない」とし、警告にしない。1 MiB を超える Central Directory（約 1 万ファイル）も、探すたびに全体を読むため、調べない。UTF-8 でないバイトは、合成器と同じく U+FFFD として読む。
+- `editor` のスタックは 128 KiB である。大きな領域は検査の関数に 1 つだけ置き、CD の走査と展開は 4 KiB ずつ行う。
+- 検査は、`SET_STATE` が成功したときと、コマンドで選んだときに、曲が使うファイルだけに行う。`SET_FILE` は場所を覚えるだけとし、`SET_STATE` が失敗しても、表示と曲が食い違わないようにする。同じ内容は読み直さない。ただし「分からない」だったものは、一時的な失敗かもしれないので、次にもう一度調べる。`processor` では行わない。
 
-### 2.3 動的選択 UI の仕組み
-- `soraoto-plugin-build` は `int` / `float` / `bool` / `enum` パラメータをサポートし、動的な文字列一覧の選択にはコマンド＋`show_menu` アクション（§70.8）を使う。
-- `choose_voicebank` / `choose_speaker` / `choose_vocoder` コマンドが候補一覧を `show_menu` で返し、Host から返る `menu` イベント（`UiEventV1`）で `song` ステートと `slot_files` を更新し、`state_changed` を通知する。
-- 候補が 1 件のみの場合はメニューを出さず即座に選択する。
+### 2.3 動的な選択と状態の表示
+- 画面の値の部品はパラメータだけを扱う（§69.9）。ステートの音源や話者の名前は、`canvas` の描画で示す。
+- 選択は、コマンドと `show_menu` アクション（§70.8）で行う。Host から返る `menu` イベントで `song` ステートを更新し、`state_changed` を通知する。
+- 表示の言語と色は、`canvas` の `open` と `resize` で受け取る。Host は、曲の側で値が変わったときにも `resize` を送るので、そこで描き直す。
+- Plugin は文字の幅を測れない。長い名前は、幅を見積もって「…」で切る。切る前の全体は、読み上げ用の `regions` の `label` に書く。
 
 ---
 
@@ -101,7 +107,7 @@ soraoto_dsp_diff_singer/
 - ONNX Runtime は、デバイスを取れなかった後と、セッションを作る途中で例外が起きた後（GPU プロセスの異常終了、メモリの不足など）は、二度とセッションを作れない（エラーを返し続けるか、Worker ごと止まる）。中からは直せないため、デバイスを取るときと、モデルを読めなかったときに、最小のモデルでセッションを作ってみて、それも失敗したら Worker を例外で終わらせる。ホストは Worker を 1 度だけ作り直し、同じフレーズをもう一度頼む（§31.16）。
 
 ### 3.5 モデルの結果の再利用
-- モデルの出力を、`state.seed`、モデル、全入力（名前、型、形、値）の SHA-256 をキーにして `ResultCache` に持つ。入力が同じモデルは実行しない。`breathiness` だけを変えたときは、音素長、ピッチ、バリアンスの結果を使い、音響モデルから先だけを実行する。
+- モデルの出力を、`seed`、モデル、全入力（名前、型、形、値）の SHA-256 をキーにして `ResultCache` に持つ。入力が同じモデルは実行しない。`breathiness` だけを変えたときは、音素長、ピッチ、バリアンスの結果を使い、音響モデルから先だけを実行する。
 - 出力の合計は 64 MiB（歌声で約 5 分）までとし、最後に使ってから最も長いものから捨てる。音源の切り替えとデバイスロストでは、すべて捨てる。
 - 出力は CPU 側のメモリにある。使う側は書き換えてはならない。
 
@@ -150,7 +156,7 @@ soraoto_dsp_diff_singer/
 - `onnx-noise.ts` は、モデルのバイト列の中の乱数ノードを、標準の ONNX の演算に置き換える。1 次元の入力 `soraoto_noise`（標準正規乱数 1,048,573 個。素数）から値を取り、元の形、平均、幅、型にする。一様乱数は誤差関数で作り、上限には達しない。重みは写すだけで、連結は最後に 1 回だけ行う。
 - 必要な数は、モデルを実行するまで分からない（CHiAKi のボコーダは 1 サンプルに 9 個使う）。そのため、数を合わせず、値の位置を計算で決める。最後の次元を列、残りを行とし、`行 × 648055 + 列`（素数での剰余）の値を取る。行の間隔は、素数の黄金比の点にする。1 つの列で同じ値に戻るのは 1,048,573 行（44.1 kHz のサンプルで約 24 秒）の後で、テンソルの大きさを変えても、同じ行と列は同じ値になる。
 - 乱数ノードごと、`Loop` の回ごとに、取り始める位置をずらす。
-- 乱数は、`state.seed` とモデルのパス（外部ボコーダは空文字列）から種を作り（`rng.ts`）、モデルごとに最後の種のものを持つ。
+- 乱数は、`seed` とモデルのパス（外部ボコーダは空文字列）から種を作り（`rng.ts`）、モデルごとに最後の種のものを持つ。
 - 音響モデルが `noise` を入力に持つ場合も、同じ種から作る。
 
 ---
@@ -176,6 +182,6 @@ soraoto_dsp_diff_singer/
 |---|---|---|
 | Rust 単体 | `cargo test` (`soraoto-plugin-sdk/testing`) | ステート往復、不正ステート拒否、ZIP メタデータ検査、コマンド・メニュー動作、`rendered` バス＋`level` 処理 |
 | ABI 適合 | `../soraoto_dsl/tools/soraoto-abi/soraoto_abi_check.py` | 静的検査＋`wasmtime` 動的検査（`dylink.0`, `simd128`, `shared-memory`, 非可変静的領域, ライフサイクル） |
-| GUI 検査 | `../soraoto_dsl/engine/ui/screen.ts` (`readScreen`) | `archive/ui/main.soraotoui` の構文・型・プロフィール整合 |
+| GUI 検査 | `npm run test:screen`（`tests/e2e/screen.ts`） | `readScreen` による画面の検査、日英の文言、全パラメータの有無。Host の `EditorInstance` で `plugin.wasm` を動かし、圧縮された音源の検査、描画、メニュー、ステートの引き継ぎを確かめる。`VOICEBANK_PATH` で実音源も調べる |
 | Renderer 単体 | `vitest` | ZIP オンデマンド展開、日本語音素化、メリスマ、`phoneme_offsets` 制約、曲線リサンプル、Sinc リサンプラ、モデルの結果の再利用と上限、取り消し後の再開、デバイスロスト、WebGPU 非対応エラー |
 | WebGPU E2E | Playwright (Chromium WebGPU 有効) | Blob URL Dedicated Worker＋COOP/COEP＋通信遮断下で `onnxruntime-web` WebGPU EP が実 ONNX モデルを推論し有限 PCM と `phonemes` を返すこと。GPU デバイスを破棄した後と、読み込みを取り消した後の要求が成功すること。ホストの実装の上で、読み込み中と推論中に GPU プロセスを落とした後と、読み込み中にメモリの確保が失敗した後の要求が成功すること |

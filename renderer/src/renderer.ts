@@ -1,7 +1,8 @@
 /** Renders one phrase after the other, and keeps the models of the last voicebank (§31.16). */
+import { constantParam } from "./pipeline/curves.ts";
 import { SessionStore } from "./pipeline/sessions.ts";
 import { synthesizePhrase } from "./pipeline/synth.ts";
-import type { Rendered, RendererHost, RenderRequest, RenderTools } from "./types.ts";
+import { PARAM, type Rendered, type RendererHost, type RenderRequest, type RenderTools } from "./types.ts";
 import { loadVoicebank } from "./voicebank.ts";
 import type { WebGpuRuntime } from "./webgpu.ts";
 
@@ -33,7 +34,7 @@ export function createRenderer(host: RendererHost, runtime: WebGpuRuntime) {
         new Error("The GPU device was lost while the phrase was made. The next phrase starts the GPU again.", { cause });
       let rendered: Rendered;
       try {
-        rendered = await synthesizePhrase(runtime, await cached.store.load(tools, request.state?.seed ?? 0), request, tools);
+        rendered = await synthesizePhrase(runtime, await cached.store.load(tools, constantParam(request.parameters, PARAM.SEED, 0)), request, tools);
       } catch (e) {
         throw !tools.signal.aborted && (await runtime.lostAfterError()) ? failed(e) : e;
       }

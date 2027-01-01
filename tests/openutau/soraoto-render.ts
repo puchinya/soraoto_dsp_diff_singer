@@ -39,7 +39,7 @@ self.onmessage = async ({ data }) => {
     const renderer = createRenderer(host, wrapped);
     const all = [];
     for (const seed of data.seeds) {
-      const r = await renderer.render({ ...data.request, state: { voicebank: "v.zip", seed } }, { signal: new AbortController().signal, progress() {} });
+      const r = await renderer.render({ ...data.request, parameters: [...data.request.parameters, { id: 16, control_hz: 100, values: [seed] }], state: { voicebank: "v.zip" } }, { signal: new AbortController().signal, progress() {} });
       all.push({ seed, lead: r.lead, phonemes: r.phonemes, audio: Array.from(r.audio[0]), trace: structuredClone(trace) });
     }
     postMessage({ all });

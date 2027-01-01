@@ -28,6 +28,24 @@
    "source": "LICENSE"
   },
   {
+   "name": "miniz_oxide",
+   "version": "0.9.1",
+   "copyright": "Copyright 2013-2014 RAD Game Tools and Valve Software, 2010-2014 Rich Geldreich and Tenacious Software LLC, (c) 2017 Frommi, 2017-2024 oyvindln",
+   "license": "MIT",
+   "url": "https://github.com/Frommi/miniz_oxide",
+   "note": "Inflates the configuration files of voicebanks in plugin.wasm.",
+   "source": "licenses/miniz_oxide.txt"
+  },
+  {
+   "name": "adler2",
+   "version": "2.0.1",
+   "copyright": "Copyright (C) Jonas Schievink <jonasschievink@gmail.com>",
+   "license": "0BSD",
+   "url": "https://github.com/oyvindln/adler2",
+   "note": "Checksum used by miniz_oxide.",
+   "source": "licenses/adler2.txt"
+  },
+  {
    "name": "ONNX Runtime Web",
    "version": "1.31.1",
    "copyright": "Copyright (c) Microsoft Corporation",
@@ -613,6 +631,36 @@
    "function": null,
    "display_precision": null,
    "description": "Blends the primary speaker embedding toward the secondary speaker (speaker_b) per frame."
+  },
+  {
+   "id": 16,
+   "path": "seed",
+   "name": "Take Number",
+   "unit_id": 0,
+   "type": "int",
+   "unit": "none",
+   "default": 0,
+   "min": 0,
+   "max": 999999,
+   "enum_values": null,
+   "scale": {
+    "kind": "linear"
+   },
+   "interpolation": "step",
+   "automation": "none",
+   "modulation": {
+    "kind": "none"
+   },
+   "read_only": false,
+   "hidden": false,
+   "meter": false,
+   "bypass": false,
+   "program_selector": false,
+   "wrap_around": false,
+   "list": false,
+   "function": null,
+   "display_precision": null,
+   "description": "Seed of the random numbers of the models; another number sings the same notes in another way."
   }
  ],
  "controllers": [],
@@ -646,7 +694,8 @@
    12,
    13,
    14,
-   15
+   15,
+   16
   ],
   "control_hz": 100,
   "timeout_ms": 120000,
@@ -693,15 +742,6 @@
     "max": null,
     "values": null,
     "required": false
-   },
-   {
-    "path": "seed",
-    "type": "int",
-    "description": "Seed of the random numbers of the models.",
-    "min": 0.0,
-    "max": 2147483647.0,
-    "values": null,
-    "required": false
    }
   ],
   "user": []
@@ -710,7 +750,7 @@
   {
    "id": "voicebanks",
    "name": "Voicebanks",
-   "description": "OpenUtau DiffSinger voicebank archive (.zip or .ouvb).",
+   "description": "",
    "extensions": [
     "zip",
     "ouvb"
@@ -723,7 +763,7 @@
   {
    "id": "vocoders",
    "name": "Vocoders",
-   "description": "Optional external NSF-HiFiGAN vocoder (.zip, .oudep, or .onnx) when the voicebank does not bundle one.",
+   "description": "",
    "extensions": [
     "zip",
     "oudep",
@@ -752,13 +792,8 @@
   {
    "id": "choose_speaker",
    "name": "Choose speaker",
-   "description": "Inspects the selected voicebank and lets you pick a speaker.",
-   "parameters": [
-    {
-     "name": "voicebanks",
-     "type": "files"
-    }
-   ],
+   "description": "Opens a menu of the speakers of the selected voicebank, by voice color name where character.yaml has one.",
+   "parameters": [],
    "result": "none",
    "timeout_ms": 5000
   },
@@ -776,30 +811,20 @@
    "timeout_ms": 5000
   },
   {
-   "id": "inspect_voicebank",
-   "name": "Inspect voicebank",
-   "description": "Lists metadata of the voicebanks registered in the voicebanks slot.",
-   "parameters": [
-    {
-     "name": "voicebanks",
-     "type": "files"
-    }
-   ],
-   "result": "choices",
-   "timeout_ms": 5000
-  },
-  {
    "id": "choose_speaker_b",
    "name": "Choose blend speaker",
-   "description": "Selects an optional secondary speaker to blend with speaker_mix.",
-   "parameters": [
-    {
-     "name": "voicebanks",
-     "type": "files"
-    }
-   ],
+   "description": "Opens a menu of the speakers that speaker_mix can blend in.",
+   "parameters": [],
    "result": "none",
    "timeout_ms": 5000
+  }
+ ],
+ "canvases": [
+  {
+   "id": "status",
+   "description": "Shows the voicebank, speakers and vocoder in use, and what is missing.",
+   "parameters": [],
+   "queues": []
   }
  ]
 }
