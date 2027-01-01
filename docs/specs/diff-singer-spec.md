@@ -221,7 +221,7 @@
 
 ## 7. 適合条件と検証基準
 
-1. `plugin.wasm` が `soraoto_dsl` の `tools/soraoto-abi/soraoto_abi_check.py` の静的・動的検査に合格する。
+1. `plugin.wasm` が `soraoto_dsl` の `tools/soraoto-abi/soraoto-abi-check.ts` の静的・動的検査に合格する。
 2. `archive/ui/main.soraotoui` が `soraoto_dsl` の `readScreen` 検査に誤り 0 件で合格する。
 3. WebGPU 非対応環境で CPU フォールバックせず明示的なエラーを返す。
 4. 外部通信を一切行わずに Blob URL の Dedicated Worker 内で WebGPU 推論が動作する。

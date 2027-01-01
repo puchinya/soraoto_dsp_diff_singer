@@ -49,7 +49,6 @@ track Vocal {
 
 - [Rust](https://rustup.rs/)（ツールチェーンは [`rust-toolchain.toml`](rust-toolchain.toml) で固定）
 - TypeScript を直接実行できる [Node.js](https://nodejs.org/)（v26.7.0 で確認）と npm
-- Python 3（ABI 検査に使用）
 - 隣のディレクトリに置いた `soraoto_dsl`（Rust クレートと検査ツールを相対パスで参照）
 
 ### ビルド
@@ -74,9 +73,8 @@ cargo test
 npm run typecheck --prefix renderer
 npm test --prefix renderer
 
-# Plugin ABI 1.0 の検査（ビルド後に実行。動的検査には wasmtime が必要）
-pip install wasmtime
-python3 ../soraoto_dsl/tools/soraoto-abi/soraoto_abi_check.py dist/diff-singer.soraotoplug
+# Plugin ABI 1.0 の検査（ビルド後に実行）
+node ../soraoto_dsl/tools/soraoto-abi/soraoto-abi-check.ts dist/diff-singer.soraotoplug
 
 # WebGPU のブラウザ試験（ビルド後に実行。Playwright の Chromium が必要）
 (cd renderer && npx playwright install chromium)
