@@ -74,7 +74,7 @@
 | 11 | `pitch_steps` | `int` | `1..100` | `10` | `step` / `none` | 合成器 | ピッチ予測モデルの推論ステップ数（OpenUtau 既定 `10`） |
 | 12 | `variance_steps` | `int` | `1..100` | `20` | `step` / `none` | 合成器 | バリアンス予測モデルの推論ステップ数（OpenUtau 既定 `20`） |
 | 13 | `pitch_expr` | `float` | `0.0..1.0` | `1.0` | `linear` / `sample_accurate` | 合成器 | ピッチ予測の表現強度（OpenUtau `PEXP` 相当） |
-| 14 | `tone_shift` | `float` (`semitone`) | `-12.0..12.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | ボコーダ音高を変えずに音響・バリアンス側の声域を半音シフト（OpenUtau `toneShift` 相当） |
+| 14 | `tone_shift` | `float` (`semitone`) | `-12.0..12.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | ボコーダ音高を変えずに音響・バリアンス側の声域を半音シフト（OpenUtau `toneShift` 相当）。音響モデルの声域は、`vocoder.yaml` が `pitch_controllable: true` のボコーダだけで変わり、ほかのボコーダではバリアンスの予測だけが変わる |
 | 15 | `speaker_mix` | `float` | `0.0..1.0` | `0.0` | `linear` / `sample_accurate` | 合成器 | `speaker` から `speaker_b` へのフレーム単位の話者ブレンド比率 |
 | 16 | `seed` | `int` | `0..999999` | `0` | `step` / `none` | 合成器 | モデルの乱数の種。画面では「歌い方の番号」と呼ぶ。変えると、発音のタイミングと音符を変えずに、歌い方と声の細部が変わる |
 
@@ -103,7 +103,7 @@
 | `speaker` | `string` | 任意 | マルチ話者音源の主話者名。未指定なら音源の既定話者を使用（§6.1） |
 | `speaker_b` | `string` | 任意 | `speaker_mix` でブレンドする副話者名。未指定ならブレンドしない |
 
-- `voicebank` が未指定のまま合成要求を受けた場合、合成器は音源が未選択である旨の明確なエラーを返す。
+- `voicebank` が未指定のまま合成要求を受けた場合、合成器は、音源が未選択であることと選び方を、日本語と英語の両方で示すエラーを返す。合成器は Host の表示言語を受け取れない。
 - 音源にボコーダが同梱されておらず、`vocoder` も未指定の場合、合成器はボコーダが必要である旨の明確なエラーを返す。
 - 未知のキーまたは型違反を含む `song` ステートは `CHECK_STATE` で問題箇所を報告し、`SET_STATE` で `SORAOTO_E_INVALID_ARGUMENT` を返す。
 

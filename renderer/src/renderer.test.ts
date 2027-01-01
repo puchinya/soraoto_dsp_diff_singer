@@ -9,7 +9,7 @@ import { alignPredictedDurations, defaultTokenDurations, resolveTiming } from ".
 import { createRenderer } from "./renderer.ts";
 import { resampleAudio } from "./resample.ts";
 import { DeterministicRng, hashSeed } from "./rng.ts";
-import { EXPRESSION_PITCH, PARAM, type RenderNote } from "./types.ts";
+import { EXPRESSION_PITCH, PARAM, type RenderNote, type RenderRequest } from "./types.ts";
 import { speakerEmbeddingLane } from "./pipeline/speakers.ts";
 import { defaultSpeaker, encodeTokens, loadVoicebank, speakerIndex, symbolKind } from "./voicebank.ts";
 import { requireWebGpu, type WebGpuRuntime } from "./webgpu.ts";
@@ -1477,4 +1477,13 @@ describe("models on the GPU", () => {
     for (const id of ["a", "b", "c"]) await normal.run(id, large, {});
     expect(normal.bytes).toBe(48 << 20);
   });
+});
+
+it("says in Japanese and English that no voicebank is chosen (docs/specs §5.2)", async () => {
+  const file = async (): Promise<Blob> => { throw new Error("no file is chosen"); };
+  const renderer = createRenderer({ read: async () => new Uint8Array(), file }, { lost: false } as unknown as WebGpuRuntime);
+  for (const state of [null, {}]) {
+    const failed = renderer.render({ sample_rate: 48000, length: 480, notes: [], parameters: [], state } as unknown as RenderRequest, { signal: new AbortController().signal, progress: () => {} });
+    await expect(failed).rejects.toThrow(/音源が選ばれていません.*No DiffSinger voicebank is selected/);
+  }
 });
