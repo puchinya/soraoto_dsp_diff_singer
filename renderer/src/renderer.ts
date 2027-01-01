@@ -13,7 +13,8 @@ export function createRenderer(host: RendererHost, runtime: WebGpuRuntime) {
     async render(request: RenderRequest, tools: RenderTools): Promise<Rendered> {
       const voicebankName = request.state?.voicebank;
       if (!voicebankName) {
-        throw new Error("No DiffSinger voicebank is selected. Add a .zip or .ouvb voicebank and select it.");
+        // Everybody who begins meets this one, and the Host does not tell a renderer its language.
+        throw new Error("音源が選ばれていません。DiffSinger の画面で、音源を追加するか「音源を選ぶ」を押してください。 / No DiffSinger voicebank is selected. Add or choose one on the screen of DiffSinger.");
       }
       const vocoderName = request.state?.vocoder ?? null;
       const key = `${voicebankName}\0${vocoderName ?? ""}`;

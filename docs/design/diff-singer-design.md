@@ -183,5 +183,6 @@ soraoto_dsp_diff_singer/
 | Rust 単体 | `cargo test` (`soraoto-plugin-sdk/testing`) | ステート往復、不正ステート拒否、ZIP メタデータ検査、コマンド・メニュー動作、`rendered` バス＋`level` 処理 |
 | ABI 適合 | `../soraoto_dsl/tools/soraoto-abi/soraoto_abi_check.py` | 静的検査＋`wasmtime` 動的検査（`dylink.0`, `simd128`, `shared-memory`, 非可変静的領域, ライフサイクル） |
 | GUI 検査 | `npm run test:screen`（`tests/e2e/screen.ts`） | `readScreen` による画面の検査、日英の文言、全パラメータの有無。Host の `EditorInstance` で `plugin.wasm` を動かし、圧縮された音源の検査、描画、メニュー、ステートの引き継ぎを確かめる。`VOICEBANK_PATH` で実音源も調べる |
+| ガイド検査 | `npm run test:guide`（`tests/e2e/guide.ts`） | `archive/docs/guide.md` の表が記述子のパラメータ、範囲、ステート、コマンドと一致し、記述例が soraoto のコンパイラで誤りなく通ること。Web プレイヤーの AI 用ツールで、`dist/plugin.wasm` のガイドを最後まで読め、ガイドの手順どおりに音源とボコーダを選べること |
 | Renderer 単体 | `vitest` | ZIP オンデマンド展開、日本語音素化、メリスマ、`phoneme_offsets` 制約、曲線リサンプル、Sinc リサンプラ、モデルの結果の再利用と上限、取り消し後の再開、デバイスロスト、WebGPU 非対応エラー |
 | WebGPU E2E | Playwright (Chromium WebGPU 有効) | Blob URL Dedicated Worker＋COOP/COEP＋通信遮断下で `onnxruntime-web` WebGPU EP が実 ONNX モデルを推論し有限 PCM と `phonemes` を返すこと。GPU デバイスを破棄した後と、読み込みを取り消した後の要求が成功すること。ホストの実装の上で、読み込み中と推論中に GPU プロセスを落とした後と、読み込み中にメモリの確保が失敗した後の要求が成功すること |

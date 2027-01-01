@@ -81,6 +81,7 @@ python3 ../soraoto_dsl/tools/soraoto-abi/soraoto_abi_check.py dist/diff-singer.s
 # WebGPU のブラウザ試験（ビルド後に実行。Playwright の Chromium が必要）
 (cd renderer && npx playwright install chromium)
 npm run test:screen --prefix renderer
+npm run test:guide --prefix renderer
 npm run test:webgpu --prefix renderer
 ```
 
