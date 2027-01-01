@@ -697,7 +697,7 @@
    {
     "path": "seed",
     "type": "int",
-    "description": "Base random seed for deterministic diffusion noise.",
+    "description": "Seed of the random numbers of the models.",
     "min": 0.0,
     "max": 2147483647.0,
     "values": null,

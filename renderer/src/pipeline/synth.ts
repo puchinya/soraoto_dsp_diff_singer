@@ -58,13 +58,6 @@ export async function synthesizePhrase(
   }
 
   checkAborted(tools.signal);
-  // The loudness of a note changes only the finished sound, so it must not change the noise either.
-  const seed = hashSeed(
-    JSON.stringify({ notes: request.notes.map((n) => ({ ...n, velocity: undefined })), parameters: request.parameters, state: request.state }),
-    Number(request.state?.seed ?? 0),
-  );
-  const rng = new DeterministicRng(seed);
-
   const steps = Math.max(1, Math.min(100, Math.round(constantParam(request.parameters, PARAM.STEPS, 20))));
   const pitchSteps = Math.max(1, Math.min(100, Math.round(constantParam(request.parameters, PARAM.PITCH_STEPS, 10))));
   const varianceSteps = Math.max(
@@ -365,6 +358,7 @@ export async function synthesizePhrase(
     }
   }
   if (aNames.has("noise")) {
+    const rng = new DeterministicRng(hashSeed(config.acousticPath, request.state?.seed ?? 0));
     acousticFeeds.noise = new ort.Tensor("float32", rng.fillNormal(new Float32Array(T * config.numMelBins)), [1, T, config.numMelBins]);
   }
   if (aNames.has("spk_embed")) {
