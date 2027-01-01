@@ -78,7 +78,7 @@ for (const e of errors) for (const part of e.split("…")) assert(sources.includ
 const words = readFileSync(path.join(root, "archive/ui/main.soraotoui"), "utf8").split("    en {")[0];
 const menus = readFileSync(path.join(root, "src/lib.rs"), "utf8");
 const own = new Set(["は", "へ", "音源による", "ボコーダによる", "オートメーション", "できる"]);
-for (const [, w] of guide.matchAll(/「([^」]+)」/g)) assert(own.has(w) || words.includes(`: "${w}"`) || words.includes(`: "${w} (`) || menus.includes(`say("${w}", `), `「${w}」 is not on the screen`);
+for (const [, w] of guide.matchAll(/「([^」]+)」/g)) assert(own.has(w) || guide.includes(`\n## ${w}\n`) || words.includes(`: "${w}"`) || words.includes(`: "${w} (`) || menus.includes(`say("${w}", `), `「${w}」 is not on the screen`);
 
 const kinds = (what: string) => [...guide.match(new RegExp(`${what}（([^）]*)）`))![1].matchAll(/`\.(\w+)`/g)].map((m) => m[1]);
 assert.deepEqual([kinds("- 音源"), kinds("外部ボコーダ")], entry.slots!.map((s) => s.extensions));
@@ -101,7 +101,6 @@ for (const [words, sung] of Object.entries({ "今日{きょう}": ["きょう"],
   if (words !== "きゃっんー") assert(guide.includes(`\`${words}\``), words);
   assert.deepEqual(syllables(words, () => assert.fail(words)).map((s) => s.reading || s.surface), sung);
 }
-
 
 // The AI tools, with the song of the guide open and files in the slots
 const database = memoryDatabase(), library = new Library(database), bodies = new Bodies(database);

@@ -70,7 +70,7 @@ track Vocal {
 | `speaker` | 話者の名前 | 音源の既定の話者で歌う |
 | `speaker_b` | `speaker_mix` で混ぜる話者の名前 | 混ぜない |
 
-## 音源を選ぶ
+## 音源とボコーダを選ぶ
 
 ### AI がコマンドで選ぶ
 
@@ -186,7 +186,7 @@ section A 1 {
 |---|---|
 | `音源が選ばれていません`、`No DiffSinger voicebank is selected` | 音源を選ぶ。コマンドか画面で選ぶまで、自動では選ばれない |
 | `No vocoder found` | 外部ボコーダを追加して選ぶ |
-| `The vocoder does not fit this voicebank` | 音源と同じ設定で作られたボコーダに替える。音源を替えた後なら、前の外部ボコーダが残っていることがある。消し方は「音源を選ぶ」の中にある |
+| `The vocoder does not fit this voicebank` | 音源と同じ設定で作られたボコーダに替える。音源を替えた後なら、前の外部ボコーダが残っていることがある。消し方は、このガイドの節「音源とボコーダを選ぶ」にある |
 | `Speaker "…" is not in this voicebank` | エラーに並ぶ名前から選び、`speaker` か `speaker_b` を直す |
 | `DiffSinger requires WebGPU` | WebGPU に対応したブラウザで開く |
 | 一部の音符だけが無音 | その歌詞に読みを付ける。日本語はかな、ほかの言語は音源の辞書にあるつづり |
