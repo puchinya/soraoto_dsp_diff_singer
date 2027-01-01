@@ -2,7 +2,7 @@
 use soraoto_plugin_sdk::abi::cbor::{Reader, Writer};
 
 use crate::{
-    state::{SmallStr, SongState},
+    state::{SmallStr, SongState, MOST_SPEAKER},
     voicebank::{Health, Voicebank},
 };
 
@@ -90,11 +90,11 @@ impl Status<'_> {
             Health::NoModel => return say(["音響モデルがありません。", "音源のファイルがそろっていません。"], ["There is no acoustic model.", "The voicebank is not complete."]),
         }
         let good = self.bank.health == Health::Good;
-        let lost = |name: &Option<SmallStr<{ crate::state::MOST_SPEAKER }>>| good && name.as_ref().is_some_and(|n| self.bank.speaker(n.as_str()).is_none());
-        if lost(&self.song.speaker) && !self.bank.speakers().is_empty() {
+        let lost = |name: &Option<SmallStr<{ MOST_SPEAKER }>>| good && !self.bank.more && !self.bank.speakers().is_empty() && name.as_ref().is_some_and(|n| self.bank.speaker(n.as_str()).is_none());
+        if lost(&self.song.speaker) {
             return say(["選んだ話者は、この音源にいません。", "「話者を選ぶ」で選び直してください。"], ["The voicebank lacks the chosen speaker.", "Press Choose Speaker."]);
         }
-        if lost(&self.song.speaker_b) && !self.bank.speakers().is_empty() {
+        if lost(&self.song.speaker_b) {
             return say(["ブレンド話者は、この音源にいません。", "「ブレンド話者」で選び直してください。"], ["The voicebank lacks the blend speaker.", "Press Blend Speaker."]);
         }
         if self.song.vocoder.is_some() {

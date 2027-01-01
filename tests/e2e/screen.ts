@@ -1,6 +1,7 @@
 /** Checks the screen of dist/plugin.wasm with the code of the Host, without a browser:
  *  - `archive/ui/main.soraotoui` has no errors (`readScreen`), says everything in Japanese and English, and has every parameter
  *  - the instance for the screen reads compressed voicebanks within its stack, and draws and answers menus
+ *  - the screen and the renderer say the same about the same voicebanks
  *  VOICEBANK_PATH names a real voicebank to look into as well. */
 import assert from "node:assert/strict";
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
@@ -13,6 +14,7 @@ import { EditorInstance, type FileOf, type UiOutput } from "../../../soraoto_dsl
 import { profileOf } from "../../../soraoto_dsl/engine/ui/profile.ts";
 import { type Part, readScreen } from "../../../soraoto_dsl/engine/ui/screen.ts";
 import { wrongIn } from "../../../soraoto_dsl/web-player/src/core/plugin/drawing.ts";
+import { loadVoicebank } from "../../renderer/src/voicebank.ts";
 import { packZip } from "./mini-voicebank.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -97,6 +99,61 @@ choose(again, 2);
 assert.deepEqual(song(again), { seed: 1, vocoder: "v.oudep", voicebank: "full.zip" });
 assert.equal(items(again.run("choose_vocoder", [[file("v.oudep", "vocoders")]]))[0].label, "(Vocoder in the voicebank)");
 assert.equal(labels(choose(again, 0))[3], "Vocoder: In the voicebank");
+
+// The rules of src/voicebank.rs and those of the renderer
+type Files = Record<string, string>;
+const PLAIN: Files = { "dsconfig.yaml": "", "acoustic.onnx": "x", "phonemes.txt": "SP\na\n", "vocoder.onnx": "x" };
+const without = (...names: string[]) => Object.fromEntries(Object.entries(PLAIN).filter(([n]) => !names.includes(n)));
+const bare = without("vocoder.onnx"), voiceless = without("acoustic.onnx"), net = { "net.onnx": "x" };
+const cases: [what: string, files: Files][] = [
+  ["plain", PLAIN],
+  ["no vocoder", bare],
+  ["a vocoder of OpenUtau that is not there", { ...bare, "dsconfig.yaml": "vocoder: nsf_hifigan\n" }],
+  ["no acoustic model", voiceless],
+  ["no dsconfig.yaml", without("dsconfig.yaml")],
+  ["dsmain", { "dsmain/dsconfig.yaml": "speakers: [a]\n", "dsmain/acoustic.onnx": "x", "phonemes.txt": "a\n", "vocoder.onnx": "x" }],
+  ["a value below its key", { ...voiceless, ...net, "dsconfig.yaml": "acoustic:\n  net.onnx\n" }],
+  ["a folded value", { ...voiceless, ...net, "dsconfig.yaml": "acoustic: >-\n  net.onnx\nspeakers: [a]\n" }],
+  ["a literal value", { ...voiceless, ...net, "dsconfig.yaml": "acoustic: |\n  net.onnx\n" }],
+  ["a space at the end", { ...voiceless, ...net, "dsconfig.yaml": "acoustic: 'net.onnx '\n" }],
+  ["letter case", { ...voiceless, "é.onnx": "x", "dsconfig.yaml": "acoustic: É.onnx\n" }],
+  ["a folder", { ...bare, "nets/v.onnx": "x", "dsconfig.yaml": "vocoder:\n  nets\n" }],
+  ["a folder with a space at the end", { ...bare, "nets/v.onnx": "x", "dsconfig.yaml": "vocoder: 'nets '\n" }],
+  ["a model below its key", { ...bare, ...net, "vocoder.yaml": "model:\n  net.onnx\n" }],
+  ["a vocoder.yaml without its model", { ...bare, "vocoder.yaml": "model: net.onnx\n" }],
+  ["the first vocoder.yaml counts", { ...bare, "dsconfig.yaml": "", "dsvocoder/vocoder.yaml": "", "vocoder.yaml": "model: net.onnx\n" }],
+  ["dsmain hides the other vocoder.yaml", { "dsmain/dsconfig.yaml": "", "dsmain/acoustic.onnx": "x", "phonemes.txt": "a\n", "dsmain/dsvocoder/vocoder.yaml": "", "dsvocoder/vocoder.yaml": "model: net.onnx\n", "dsvocoder/net.onnx": "x" }],
+  ["a key twice", { ...PLAIN, "dsconfig.yaml": "speakers: [x]\nspeakers:\n- a\n- b\n" }],
+  ["names below a dash", { ...PLAIN, "dsconfig.yaml": "speakers:\n-\n  a\n- b\n  c\n" }],
+  ["characters beyond 16 bits", { ...PLAIN, "dsconfig.yaml": 'speakers: ["\\ud83d\\ude00", b.emb, 01, null]\n' }],
+  ["a key inside a text", { ...PLAIN, "dsconfig.yaml": "note: 'one\n\nspeakers: [z]\n'\nspeakers: [a, b]\n" }],
+  ["a key inside a block", { ...PLAIN, "dsconfig.yaml": "speakers: [a, b]\nnote: |\n  speakers: [z]\n" }],
+  ["a list in brackets over lines", { ...PLAIN, "dsconfig.yaml": "speakers: [a, # one\n  'b c',\n]\n" }],
+];
+const compare = async (what: string, name: string) => {
+  const loaded = await loadVoicebank(new Blob([bodies[name] as Uint8Array<ArrayBuffer>])).then((vb) => ({ names: vb.speakers.acoustic?.names ?? [] }), (e: Error) => e.message);
+  const s = start();
+  open(s, "en");
+  const notice = labels(s.run("choose_voicebank", [[file(name)]])).at(-1)!;
+  const want = typeof loaded !== "string" ? /^All needed files/ : /No vocoder/.test(loaded) ? /no vocoder of its own/ : /dsconfig\.yaml was not/.test(loaded) ? /no dsconfig/ : /acoustic\.onnx was not/.test(loaded) ? /no acoustic/ : null;
+  assert(want, `${what}: ${loaded}`);
+  assert.match(notice, want, what);
+  if (typeof loaded !== "string") assert.deepEqual(items(s.run("choose_speaker", [])).filter((i) => i.id > 0 && i.enabled).map((i) => i.label), loaded.names, what);
+};
+for (const [what, files] of cases) {
+  const entries = Object.entries(files).map(([path, body]) => ({ path: `V/${path}`, bytes: text(body) }));
+  for (const deflated of [true, false]) {
+    bodies["case.zip"] = packZip(entries, deflated);
+    await compare(what, "case.zip");
+  }
+}
+bodies["case.zip"] = packZip([{ path: "V/dsconfig.yaml", bytes: text("acoustic: no.onnx\nspeakers: [z]\n") }, ...Object.entries({ ...voiceless, ...net, "dsconfig.yaml": "acoustic: net.onnx\nspeakers: [a]\n" }).map(([path, body]) => ({ path: `V/${path}`, bytes: text(body) }))]);
+await compare("a file twice", "case.zip");
+// A folder name and a comment from a computer with CP932
+const cp932 = packZip(Object.entries({ ...PLAIN, "dsconfig.yaml": "# abcd\nspeakers: [a, b]\n" }).map(([path, body]) => ({ path: `abcd/${path}`, bytes: text(body) })));
+for (let at; (at = cp932.indexOf("abcd")) >= 0; ) cp932.set([0x89, 0xcc, 0x8e, 0xe8], at);
+bodies["case.zip"] = cp932;
+await compare("CP932", "case.zip");
 
 if (real !== null) {
   const r = start();

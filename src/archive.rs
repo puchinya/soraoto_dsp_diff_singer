@@ -11,6 +11,8 @@ const MOST_PATH: usize = 512;
 /// The end of an archive: 22 bytes and a comment of up to 65,535.
 const MOST_END: u64 = 22 + 65535;
 const WINDOW: usize = 4096;
+/// The longest directory that is looked through, as every search reads all of it. It has room for about 10,000 files.
+const MOST_DIRECTORY: u64 = 1 << 20;
 
 pub type Path = SmallStr<MOST_PATH>;
 
@@ -34,7 +36,7 @@ impl RandomRead for &[u8] {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
-    /// The file could not be read at all. It may still be good.
+    /// The file could not be read, or is too large to look through. It may still be good.
     Unread,
     NotZip,
     /// Encrypted, or compressed in a way that the renderer does not read.
@@ -68,6 +70,30 @@ fn u32_at(b: &[u8], at: usize) -> u64 {
 
 pub fn ends_with_ci(path: &[u8], end: &str) -> bool {
     path.len() >= end.len() && path[path.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+}
+
+/// Small letters. Bytes that are no UTF-8 become U+FFFD, as in the renderer.
+fn lower(path: &[u8]) -> impl Iterator<Item = char> + '_ {
+    let chars = path.utf8_chunks().flat_map(|c| c.valid().chars().chain((!c.invalid().is_empty()).then_some('\u{fffd}')));
+    chars.flat_map(char::to_lowercase)
+}
+
+/// Turns `into[..len]` into text, with U+FFFD for what is no UTF-8. None when that does not fit.
+fn as_text(into: &mut [u8], mut len: usize) -> Option<&str> {
+    const MARK: &[u8] = "\u{fffd}".as_bytes();
+    let mut at = 0;
+    while let Err(e) = core::str::from_utf8(&into[at..len]) {
+        at += e.valid_up_to();
+        let bad = e.error_len().unwrap_or(len - at);
+        let next = len - bad + MARK.len();
+        if next > into.len() {
+            return None;
+        }
+        into.copy_within(at + bad..len, at + MARK.len());
+        into[at..at + MARK.len()].copy_from_slice(MARK);
+        (at, len) = (at + MARK.len(), next);
+    }
+    core::str::from_utf8(&into[..len]).ok()
 }
 
 /// `path` seen from `folder`, without `.`, `..` and empty parts. None when it is too long.
@@ -114,23 +140,36 @@ impl<'r, R: RandomRead> Archive<'r, R> {
         if directory + size > total {
             return Err(Fault::NotZip);
         }
+        if size > MOST_DIRECTORY {
+            return Err(Fault::Unread);
+        }
         let mut archive = Self { reader, directory, count, root: 0 };
-        let mut root: Option<Path> = None;
-        let (mut alike, mut supported) = (true, true);
+        // The name of a folder can be in any encoding, so it is compared byte by byte.
+        let mut root = [0u8; MOST_PATH];
+        let mut length = None;
+        let (mut alike, mut supported, mut long) = (true, true, false);
         archive.each(|path, entry| {
             supported &= entry.is_some();
             let folder = path.iter().position(|b| *b == b'/').map_or(&[][..], |n| &path[..n + 1]);
-            match &root {
-                None => root = Path::from_bytes(folder),
-                Some(r) => alike &= r.as_str().as_bytes() == folder,
+            match (length, root.get_mut(..folder.len())) {
+                (Some(n), _) => alike &= root[..n] == *folder,
+                (None, Some(place)) => {
+                    place.copy_from_slice(folder);
+                    length = Some(folder.len());
+                }
+                (None, None) => long = true,
             }
-            alike &= root.is_some();
-            true
+            // A path without a folder, of which the end is not seen.
+            long |= folder.is_empty() && path.len() >= MOST_PATH;
+            supported && !long
         })?;
         if !supported {
             return Err(Fault::Unsupported);
         }
-        archive.root = root.filter(|_| alike).map_or(0, |r| r.as_str().len());
+        if long {
+            return Err(Fault::Unread);
+        }
+        archive.root = length.filter(|_| alike).unwrap_or(0);
         Ok(archive)
     }
 
@@ -170,33 +209,44 @@ impl<'r, R: RandomRead> Archive<'r, R> {
         Ok(())
     }
 
-    /// The first file for which `is` holds, by its path in the voicebank.
-    pub fn first(&self, is: impl Fn(&[u8]) -> bool) -> Option<Entry> {
-        let mut found = None;
-        self.each(|path, entry| {
-            found = entry.filter(|_| is(&path[self.root..]));
-            found.is_none()
-        })
-        .ok()?;
-        found
+    /// Whether there is a file for which `is` holds, by its path in the voicebank.
+    pub fn any(&self, is: impl Fn(&[u8]) -> bool) -> bool {
+        let mut found = false;
+        let read = self.each(|path, _| {
+            found = is(&path[self.root..]);
+            !found
+        });
+        found && read.is_ok()
     }
 
-    /// A file by its path. Letter case counts only where two paths differ by nothing else.
+    /// A file by its path. Letter case counts only where two paths differ by nothing else. The last one of a path counts.
     pub fn find(&self, path: &str) -> Option<Entry> {
-        self.first(|p| p == path.as_bytes()).or_else(|| self.first(|p| p.eq_ignore_ascii_case(path.as_bytes())))
+        let (mut exact, mut alike) = (None, None);
+        self.each(|p, entry| {
+            let p = &p[self.root..];
+            if p == path.as_bytes() {
+                exact = entry;
+            } else if exact.is_none() && lower(p).eq(lower(path.as_bytes())) {
+                alike = entry;
+            }
+            true
+        })
+        .ok()?;
+        exact.or(alike)
     }
 
     /// The text of a file. None when it cannot be read or does not fit in `into`.
     #[inline(never)]
     pub fn text<'b>(&self, entry: Entry, into: &'b mut [u8]) -> Option<&'b str> {
-        let into = into.get_mut(..usize::try_from(entry.size).ok()?)?;
+        let size = usize::try_from(entry.size).ok()?;
+        let place = into.get_mut(..size)?;
         let mut head = [0u8; 30];
         if self.reader.read_at(entry.header, &mut head)? != 30 || !head.starts_with(b"PK\x03\x04") {
             return None;
         }
         let mut at = entry.header + 30 + (u16_at(&head, 26) + u16_at(&head, 28)) as u64;
         if !entry.deflated {
-            return (self.reader.read_at(at, into)? == into.len()).then(|| core::str::from_utf8(into).ok())?;
+            return if self.reader.read_at(at, place)? == size { as_text(into, size) } else { None };
         }
         let end = at + entry.packed;
         let mut state = DecompressorOxide::new();
@@ -210,7 +260,7 @@ impl<'r, R: RandomRead> Archive<'r, R> {
             }
             at += got as u64;
             let more = if at < end { inflate_flags::TINFL_FLAG_HAS_MORE_INPUT } else { 0 };
-            let (status, _, written) = decompress(&mut state, &buffer[..got], into, done, more | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+            let (status, _, written) = decompress(&mut state, &buffer[..got], place, done, more | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
             done += written;
             match status {
                 TINFLStatus::Done => break,
@@ -218,6 +268,6 @@ impl<'r, R: RandomRead> Archive<'r, R> {
                 _ => return None,
             }
         }
-        core::str::from_utf8(&into[..done]).ok()
+        as_text(into, done)
     }
 }

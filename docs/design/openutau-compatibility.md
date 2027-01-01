@@ -25,7 +25,7 @@
 | モジュール間フレームレート差 | `dsdur` / `dspitch` / `dsvariance` / `acoustic` の `sample_rate` / `hop_size` が異なるとき `ResamplePaddedCurve` で head / body / tail を個別リサンプリング | `renderer/src/voicebank.ts`, `renderer/src/pipeline/curves.ts`, `renderer/src/pipeline/synth.ts` |
 | 話者ブレンド | `speaker` と `speaker_b` の埋め込みを `speaker_mix` レーンでフレーム単位に凸結合 | `src/state.rs`, `src/lib.rs`, `renderer/src/pipeline/synth.ts` |
 | 音素 ID と言語 ID | モデルごとに自分の音素表と `languages.json` を使用。`phonemes.txt` は行番号を ID とし、接頭辞のない音素の言語 ID は `0`。表にない音素はエラー | `renderer/src/voicebank.ts` |
-| 話者の選択肢の名前 | `character.yaml` の `subbanks` の `color` を名前順に出す。`suffix` で `speakers` と照合する（`getSpeakerIndexBySuffix`） | `src/voicebank.rs`, `src/lib.rs` |
+| 話者の選択肢の名前 | `character.yaml` の `subbanks` の `color` を名前順に出す。色の最初のサブバンクを使う。`suffix` で `speakers` と照合する（`getSpeakerIndexBySuffix`） | `src/voicebank.rs`, `src/lib.rs` |
 | 既定の話者 | `dsdur` は最初のサブバンク（`GetSpeakerAtIndex`）、ほかのモデルは色の名前順で最初の色のサブバンク（`PhraseSource`、`CLR` = 0）。`suffix` を `speakers` の全体または末尾のパスと照合し、一致しなければ先頭（`getSpeakerIndexBySuffix` 準拠）。埋め込みの欠落はエラー | `renderer/src/voicebank.ts`, `renderer/src/pipeline/speakers.ts` |
 | 同梱ボコーダの優先順 | `dsvocoder/vocoder.yaml`、`dsconfig.yaml` の `vocoder` の順（`DiffSingerSinger.getVocoder` 準拠） | `renderer/src/voicebank.ts` |
 | 多言語辞書・特殊記法 | 言語別の辞書があればそれだけ、なければ `dsdict.yaml` だけをオンデマンドで読込（`LoadG2p` 準拠）、文字種・BCP-47 タグ自動判定、`AP` / `br` / `SP` / 直接音素入力 | `renderer/src/voicebank.ts`, `renderer/src/phonemizer/index.ts` |
@@ -47,6 +47,7 @@
 | **継続長モデルのない音源** | DiffSinger の音素化を使えない | 子音とグライドを短い一定の長さとし、残りを母音に配分する | 継続長モデルを任意とする仕様のため（製品仕様 §6.1） |
 | **フレーズ内の休符** | 休符ごとに区切り、`dsdur` を別々に実行する | 1 回の実行にまとめ、休符を `SP` の語として渡す。休符の後の先行子音は、区切った場合と同じく予測した長さのまま | フレーズの単位は soraoto エンジンが決めるため（§31.16） |
 | **フランス語とドイツ語の辞書名** | 音素化の方式ごとに 1 つの名前。フランス語は `dsdict-fr-millefeuille.yaml`、ドイツ語は方式に応じて `dsdict-de.yaml` か `dsdict-de-marzipan.yaml` | `dsdict-<lang>.yaml` を優先し、なければこれらの名前を使う | 音素化の方式ではなく言語で選ぶため |
+| **色の選択肢** | 色を文化に応じた順に並べる。同じ話者を指す色も別々に出す。`suffix` が `speakers` にない色は、先頭の話者にする。色のない話者は出さない | 英字の大小を区別しない文字コード順に並べる。同じ話者を指す色は「A / B」とまとめる。話者のない色は出さない。色のない話者も `speakers` の名前で出す | ステートが色ではなく話者の名前を持つため、同じ話者の色は区別できない。話者のない色で別人の声になることを避け、色の付いていない話者も使えるようにする |
 | **サブバンクのない音源の既定の話者** | `prefix.map` があれば、それからサブバンクを作る | `speakers` の先頭を使う | `prefix.map` は音高別に録音した UTAU 音源のためのもので、DiffSinger 音源の話者は `character.yaml` で指定するため |
 | **日本語の辞書の引き方** | かなをローマ字に直してから辞書を引く（`DiffSingerJapanesePhonemizer`） | 歌詞の表記とひらがなで辞書を引き、なければ内蔵のかな表を使う | soraotoDSL の歌詞はかなで届き、かなの項目を持つ音源の辞書をそのまま使えるため。1 つの音符に複数のかなを書いた歌詞（読み `きょう` など、§39.8.5）も歌える。ローマ字の項目しかない辞書では、内蔵のかな表の音素になる |
 | **和音** | 重なる音符はエラーになる | 同時に始まり、歌詞とメリスマの中の位置が同じ音符は、1 つの声がまとめて 1 回だけ歌う | soraotoDSL の和音は、全部の音符が同じ歌詞を持って届くため（§39.8） |

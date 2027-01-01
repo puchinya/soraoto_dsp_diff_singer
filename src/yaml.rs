@@ -1,13 +1,21 @@
 //! Reads the few values that the editor needs from the YAML files of a voicebank, without allocation.
-//! It takes the same notations as `renderer/src/yaml.ts`: block and flow lists and maps, quotes and comments.
+//! It takes the same notations as `renderer/src/yaml.ts`: block and flow lists and maps, quotes, comments, and values that
+//! go on over several lines or begin below their key.
 use crate::state::SmallStr;
 
-/// One line without its comment. `rest` is the source from the first character of the line to the end of the file.
+/// The longest value with its quotes.
+const MOST_RAW: usize = 512;
+
+/// A value is there, but it is too long or not understood.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Unclear;
+
+/// A line without its comment, and `whole`, the source of it with the lines on which its value goes on.
 #[derive(Copy, Clone)]
 struct Line<'a> {
     indent: usize,
     text: &'a str,
-    rest: &'a str,
+    whole: &'a str,
 }
 
 /// A quote mark opens a quoted text only where a value starts, so the one in don't is a letter.
@@ -15,20 +23,18 @@ fn opens_quote(b: &[u8], i: usize) -> bool {
     matches!(b[i], b'"' | b'\'') && (i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'\r' | b'[' | b'{' | b',' | b':'))
 }
 
-/// The place after the quoted text that starts at `i`.
-fn after_quote(b: &[u8], i: usize) -> usize {
-    let quote = b[i];
-    let mut at = i + 1;
+/// The place after the closing `quote`, looked for from `at`. None when it does not close.
+fn closes(b: &[u8], mut at: usize, quote: u8) -> Option<usize> {
     while at < b.len() {
         if quote == b'"' && b[at] == b'\\' || quote == b'\'' && b[at] == quote && b.get(at + 1) == Some(&quote) {
             at += 2;
         } else if b[at] == quote {
-            return at + 1;
+            return Some(at + 1);
         } else {
             at += 1;
         }
     }
-    b.len()
+    None
 }
 
 /// The first place outside of quotes where `is` holds.
@@ -37,7 +43,7 @@ fn place(text: &str, is: impl Fn(&[u8], usize) -> bool) -> Option<usize> {
     let mut i = 0;
     while i < b.len() {
         if opens_quote(b, i) {
-            i = after_quote(b, i);
+            i = closes(b, i + 1, b[i])?;
         } else if is(b, i) {
             return Some(i);
         } else {
@@ -48,11 +54,11 @@ fn place(text: &str, is: impl Fn(&[u8], usize) -> bool) -> Option<usize> {
 }
 
 fn is_comment(b: &[u8], i: usize) -> bool {
-    b[i] == b'#' && (i == 0 || matches!(b[i - 1], b' ' | b'\t'))
+    b[i] == b'#' && (i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n'))
 }
 
-fn lines(source: &str) -> impl Iterator<Item = Line<'_>> + Clone {
-    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+/// Lines with text, without their comments.
+fn plain_lines(source: &str) -> impl Iterator<Item = Line<'_>> + Clone {
     let mut left = source;
     core::iter::from_fn(move || {
         while !left.is_empty() {
@@ -60,64 +66,152 @@ fn lines(source: &str) -> impl Iterator<Item = Line<'_>> + Clone {
             let end = here.find('\n').map_or(here.len(), |n| n + 1);
             left = &here[end..];
             let line = &here[..end];
-            let line = line[..place(line, is_comment).unwrap_or(line.len())].trim_ascii_end();
-            let text = line.trim_ascii_start();
+            let line = line[..place(line, is_comment).unwrap_or(line.len())].trim_end();
+            let text = line.trim_start();
             if !matches!(text, "" | "---" | "...") {
                 let indent = line.len() - text.len();
-                return Some(Line { indent, text, rest: &here[indent..] });
+                return Some(Line { indent, text, whole: &here[indent..end] });
             }
         }
         None
     })
 }
 
+/// Whether a value in quotes or brackets goes on after `line`.
+fn stays_open(line: &str, quote: &mut Option<u8>, depth: &mut usize) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if let Some(q) = *quote {
+            let Some(end) = closes(b, i, q) else { return true };
+            (*quote, i) = (None, end);
+            continue;
+        }
+        match b[i] {
+            _ if opens_quote(b, i) => *quote = Some(b[i]),
+            b'[' | b'{' => *depth += 1,
+            b']' | b'}' => *depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    quote.is_some() || *depth > 0
+}
+
+/// Whether the value is a text whose lines follow, as after `|` and `>`.
+fn is_block(value: &str) -> bool {
+    value.strip_prefix(['|', '>']).is_some_and(|r| r.bytes().all(|b| matches!(b, b'-' | b'+' | b'0'..=b'9')))
+}
+
+/// Lines where every value is whole.
+fn lines(source: &str) -> impl Iterator<Item = Line<'_>> + Clone {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let mut all = plain_lines(source).peekable();
+    core::iter::from_fn(move || {
+        let first = all.next()?;
+        let body = item(first.text).unwrap_or(first.text);
+        let dash = first.text.len() - body.len();
+        let key = if body.starts_with(['[', '{']) { None } else { pair(body) };
+        let value = key.map_or(body, |k| k.1);
+        let parent = first.indent + if key.is_some() { dash } else { 0 };
+        let mut last = first;
+        if is_block(value) {
+            while let Some(line) = all.next_if(|l| l.indent > parent) {
+                last = line;
+            }
+        } else if value.starts_with(['[', '{', '"', '\'']) {
+            let (mut quote, mut depth) = (None, 0);
+            let mut open = stays_open(value, &mut quote, &mut depth);
+            while open {
+                let Some(line) = all.next() else { break };
+                open = stays_open(line.text, &mut quote, &mut depth);
+                last = line;
+            }
+        } else if !value.is_empty() && (dash > 0 || key.is_some()) {
+            while let Some(line) = all.next_if(|l| l.indent > parent && pair(l.text).is_none()) {
+                last = line;
+            }
+        }
+        let start = first.whole.as_ptr() as usize - source.as_ptr() as usize;
+        let end = last.whole.as_ptr() as usize - source.as_ptr() as usize + last.whole.len();
+        Some(Line { whole: &source[start..end], ..first })
+    })
+}
+
 /// Splits `key: value`.
 fn pair(text: &str) -> Option<(&str, &str)> {
     let at = place(text, |b, i| b[i] == b':' && matches!(b.get(i + 1), None | Some(b' ' | b'\t')))?;
-    Some((&text[..at], text[at + 1..].trim_ascii()))
+    Some((&text[..at], text[at + 1..].trim()))
 }
 
 fn item(text: &str) -> Option<&str> {
     let rest = text.strip_prefix('-')?;
-    (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_ascii_start())
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_start())
 }
 
-/// The text of a scalar. None when it has no value or is longer than `N` bytes.
-fn scalar<const N: usize>(raw: &str) -> Option<SmallStr<N>> {
-    let raw = raw.trim_ascii();
-    if matches!(raw, "" | "null" | "~") {
-        return None;
+/// A text of up to `N` bytes. None when it is null.
+fn scalar<const N: usize>(raw: &str) -> Result<Option<SmallStr<N>>, Unclear> {
+    let mut all = plain_lines(raw);
+    let mut joined = SmallStr::<MOST_RAW>::empty();
+    let first = all.next().map_or("", |l| l.text);
+    let block = is_block(first);
+    if !block {
+        joined.push_str(first).ok_or(Unclear)?;
     }
-    let inner = |quote: char| raw.strip_prefix(quote).and_then(|r| r.strip_suffix(quote));
+    for (i, line) in all.enumerate() {
+        if !block || i > 0 {
+            joined.push(if first.starts_with('|') { '\n' } else { ' ' }).ok_or(Unclear)?;
+        }
+        joined.push_str(line.text).ok_or(Unclear)?;
+    }
+    let raw = joined.as_str();
+    let inner = |quote: char| raw.strip_prefix(quote).filter(|_| !block).and_then(|r| r.strip_suffix(quote));
     let mut out = SmallStr::empty();
     if let Some(text) = inner('"') {
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
-            let c = match (c, if c == '\\' { chars.next() } else { None }) {
-                (_, Some('n')) => '\n',
-                (_, Some('t')) => '\t',
-                (_, Some('r')) => '\r',
-                (_, Some('u')) => {
-                    let code = (0..4).try_fold(0, |v, _| Some(v * 16 + chars.next()?.to_digit(16)?))?;
-                    char::from_u32(code).unwrap_or('\u{fffd}')
-                }
-                (_, Some(other)) => other,
-                (c, None) => c,
-            };
-            out.push(c)?;
-        }
+        unescape(text, &mut out)?;
     } else if let Some(text) = inner('\'') {
         let mut quoted = false;
         for c in text.chars() {
             quoted = c == '\'' && !quoted;
             if !quoted {
-                out.push(c)?;
+                out.push(c).ok_or(Unclear)?;
             }
         }
+    } else if !block && matches!(raw, "" | "null" | "~") {
+        return Ok(None);
     } else {
-        return SmallStr::from_str(raw);
+        out = SmallStr::from_str(raw).ok_or(Unclear)?;
     }
-    Some(out)
+    Ok(Some(out))
+}
+
+fn unescape<const N: usize>(text: &str, out: &mut SmallStr<N>) -> Result<(), Unclear> {
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let c = match if c == '\\' { chars.next().ok_or(Unclear)? } else { '\0' } {
+            '\0' => c,
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'u' => {
+                let mut unit = || (0..4).try_fold(0, |v, _| Some(v * 16 + chars.next()?.to_digit(16)?)).ok_or(Unclear);
+                let mut code = unit()?;
+                if (0xd800..0xdc00).contains(&code) {
+                    // The second half of a character beyond 16 bits follows in the same way.
+                    if (chars.next(), chars.next()) != (Some('\\'), Some('u')) {
+                        return Err(Unclear);
+                    }
+                    let low = (0..4).try_fold(0, |v, _| Some(v * 16 + chars.next()?.to_digit(16)?)).ok_or(Unclear)?;
+                    code = 0x10000 + ((code - 0xd800) << 10) + low.checked_sub(0xdc00).filter(|l| *l < 0x400).ok_or(Unclear)?;
+                }
+                char::from_u32(code).ok_or(Unclear)?
+            }
+            c @ ('"' | '\\' | '/') => c,
+            _ => return Err(Unclear),
+        };
+        out.push(c).ok_or(Unclear)?;
+    }
+    Ok(())
 }
 
 /// A part of a value in brackets.
@@ -130,7 +224,7 @@ enum Token<'a> {
 /// Takes the next part. Line breaks and comments lie between the parts.
 fn token<'a>(source: &mut &'a str) -> Option<Token<'a>> {
     loop {
-        *source = source.trim_ascii_start();
+        *source = source.trim_start();
         if !source.starts_with('#') {
             break;
         }
@@ -138,12 +232,12 @@ fn token<'a>(source: &mut &'a str) -> Option<Token<'a>> {
     }
     let b = source.as_bytes();
     let first = *b.first()?;
-    let ends = |b: &[u8], i: usize| matches!(b[i], b',' | b']' | b'}' | b'\n') || b[i] == b':' && matches!(b.get(i + 1), None | Some(b' ' | b'\t' | b'\r' | b'\n')) || is_comment(b, i);
+    let ends = |b: &[u8], i: usize| matches!(b[i], b',' | b']' | b'}') || b[i] == b':' && matches!(b.get(i + 1), None | Some(b' ' | b'\t' | b'\r' | b'\n')) || is_comment(b, i);
     if matches!(first, b'[' | b']' | b'{' | b'}' | b',') || ends(b, 0) {
         *source = &source[1..];
         return Some(Token::Mark(first));
     }
-    let end = if matches!(first, b'"' | b'\'') { after_quote(b, 0) } else { place(source, ends).unwrap_or(b.len()) };
+    let end = if matches!(first, b'"' | b'\'') { closes(b, 1, first) } else { place(source, ends) }.unwrap_or(b.len());
     let (text, rest) = source.split_at(end);
     *source = rest;
     Some(Token::Scalar(text))
@@ -181,40 +275,61 @@ fn flow_map(source: &mut &str, each: &mut impl FnMut(&str, &str)) {
     }
 }
 
+/// What a top-level key has.
 enum Value<'a, L> {
-    /// Source from the first character of the value.
-    Here(&'a str, &'a str),
-    /// The lines after the key.
-    Below(L),
+    /// Source of the value.
+    Here(&'a str),
+    /// A list, from its first line on.
+    List(Line<'a>, L),
+    Empty,
 }
 
-fn top<'a>(source: &'a str, name: &str) -> Option<Value<'a, impl Iterator<Item = Line<'a>> + Clone>> {
+/// The last one counts, where a key is there twice.
+fn top<'a>(source: &'a str, name: &str) -> Value<'a, impl Iterator<Item = Line<'a>> + Clone> {
     let mut all = lines(source);
-    let base = all.clone().next()?.indent;
+    let base = all.clone().next().map_or(0, |l| l.indent);
+    let mut found = Value::Empty;
     while let Some(line) = all.next() {
-        if line.indent != base {
+        let Some((key, value)) = pair(line.text).filter(|_| line.indent == base && item(line.text).is_none()) else { continue };
+        if !matches!(scalar::<64>(key), Ok(Some(k)) if k.as_str() == name) {
             continue;
         }
-        let Some((key, value)) = pair(line.text) else { continue };
-        if scalar::<64>(key).is_some_and(|k| k.as_str() == name) {
-            return Some(if value.is_empty() { Value::Below(all) } else { Value::Here(value, line.rest[value.as_ptr() as usize - line.text.as_ptr() as usize..].trim_ascii_start()) });
+        found = if !value.is_empty() {
+            Value::Here(after(&line, value))
+        } else {
+            match all.clone().next() {
+                Some(l) if l.indent >= base && item(l.text).is_some() => Value::List(l, all.clone()),
+                Some(l) if l.indent > base && (l.text.starts_with(['[', '{']) || pair(l.text).is_none()) => Value::Here(l.whole),
+                _ => Value::Empty,
+            }
+        };
+    }
+    found
+}
+
+/// The source of a line from `part` of its text on.
+fn after<'a>(line: &Line<'a>, part: &str) -> &'a str {
+    &line.whole[part.as_ptr() as usize - line.text.as_ptr() as usize..]
+}
+
+/// The text of a top-level key, without spaces around it. None when it is not there or empty.
+pub fn text<const N: usize>(source: &str, name: &str) -> Result<Option<SmallStr<N>>, Unclear> {
+    let Value::Here(value) = top(source, name) else { return Ok(None) };
+    if value.starts_with(['[', '{']) {
+        return Ok(None);
+    }
+    Ok(scalar::<N>(value)?.and_then(|v| SmallStr::from_str(v.as_str().trim())).filter(|v| !v.is_empty()))
+}
+
+/// The texts of a top-level list, without spaces around them.
+pub fn list<const N: usize>(source: &str, name: &str, mut each: impl FnMut(Result<SmallStr<N>, Unclear>)) {
+    let mut give = |raw: &str| {
+        if let Some(text) = scalar::<N>(raw).transpose() {
+            each(text.map(|t| SmallStr::from_str(t.as_str().trim()).unwrap_or_default()));
         }
-    }
-    None
-}
-
-/// The text of a top-level key.
-pub fn text<const N: usize>(source: &str, name: &str) -> Option<SmallStr<N>> {
-    match top(source, name)? {
-        Value::Here(value, _) => scalar(value),
-        Value::Below(_) => None,
-    }
-}
-
-/// The texts of a top-level list.
-pub fn list<const N: usize>(source: &str, name: &str, mut each: impl FnMut(SmallStr<N>)) {
+    };
     match top(source, name) {
-        Some(Value::Here(_, mut rest)) => {
+        Value::Here(mut rest) => {
             if token(&mut rest) != Some(Token::Mark(b'[')) {
                 return;
             }
@@ -223,31 +338,39 @@ pub fn list<const N: usize>(source: &str, name: &str, mut each: impl FnMut(Small
                     Token::Mark(b']') => return,
                     Token::Mark(b'[' | b'{') => skip(&mut rest),
                     Token::Mark(_) => {}
-                    Token::Scalar(text) => scalar(text).into_iter().for_each(&mut each),
+                    Token::Scalar(text) => give(text),
                 }
             }
         }
-        Some(Value::Below(all)) => {
-            let Some(first) = all.clone().next() else { return };
-            for line in all.take_while(|l| l.indent > first.indent || l.indent == first.indent && item(l.text).is_some()) {
-                if let Some(text) = item(line.text).filter(|t| line.indent == first.indent && pair(t).is_none()) {
-                    scalar(text).into_iter().for_each(&mut each);
+        Value::List(first, all) => {
+            // After a dash alone, the value is on the next line.
+            let mut alone = false;
+            for line in all.take_while(|l| in_list(&first, l)) {
+                let own = if line.indent == first.indent { item(line.text) } else { Some(line.text).filter(|_| alone) };
+                alone = own == Some("");
+                if let Some(own) = own.filter(|t| !t.is_empty() && !t.starts_with(['[', '{']) && pair(t).is_none()) {
+                    give(after(&line, own));
                 }
             }
         }
-        None => {}
+        Value::Empty => {}
     }
+}
+
+fn in_list(first: &Line, line: &Line) -> bool {
+    line.indent > first.indent || line.indent == first.indent && item(line.text).is_some()
 }
 
 /// `color` and `suffix` of each of the `subbanks` of character.yaml. What is not there is empty.
 pub fn subbanks<const N: usize>(source: &str, mut each: impl FnMut(SmallStr<N>, SmallStr<N>)) {
     let empty = [SmallStr::<N>::empty(); 2];
     let set = |bank: &mut [SmallStr<N>; 2], key: &str, value: &str| {
-        let Some(at) = scalar::<16>(key).and_then(|k| ["color", "suffix"].iter().position(|n| *n == k.as_str())) else { return };
-        bank[at] = scalar(value).unwrap_or_default();
+        let Ok(Some(key)) = scalar::<16>(key) else { return };
+        let Some(at) = ["color", "suffix"].iter().position(|n| *n == key.as_str()) else { return };
+        bank[at] = scalar(value).ok().flatten().unwrap_or_default();
     };
     match top(source, "subbanks") {
-        Some(Value::Here(_, mut rest)) => {
+        Value::Here(mut rest) => {
             if token(&mut rest) != Some(Token::Mark(b'[')) {
                 return;
             }
@@ -264,38 +387,40 @@ pub fn subbanks<const N: usize>(source: &str, mut each: impl FnMut(SmallStr<N>, 
                 }
             }
         }
-        Some(Value::Below(all)) => {
-            let Some(first) = all.clone().next() else { return };
+        Value::List(first, all) => {
             let mut bank = None;
-            let mut column = 0;
-            for line in all.take_while(|l| l.indent > first.indent || l.indent == first.indent && item(l.text).is_some()) {
-                let mut text = line.text;
-                let mut indent = line.indent;
-                if let Some(own) = item(text).filter(|_| indent == first.indent) {
+            // Where the keys of the item stand. After a dash alone, the next line tells.
+            let mut column = None;
+            for line in all.take_while(|l| in_list(&first, l)) {
+                let (mut own, mut indent) = (line.text, line.indent);
+                if let Some(text) = item(own).filter(|_| indent == first.indent) {
                     if let Some([color, suffix]) = bank.replace(empty) {
                         each(color, suffix);
                     }
-                    indent += text.len() - own.len();
-                    // A dash alone has its keys on the lines below.
-                    column = if own.is_empty() { 0 } else { indent };
-                    if own.starts_with('{') {
-                        let mut rest = &line.rest[text.len() - own.len() + 1..];
-                        flow_map(&mut rest, &mut |k, v| set(bank.as_mut().unwrap(), k, v));
+                    indent += own.len() - text.len();
+                    own = text;
+                    column = None;
+                    if own.is_empty() {
                         continue;
                     }
-                    text = own;
-                } else if column == 0 {
-                    column = indent;
                 }
-                if let (Some(bank), Some((key, value)), true) = (&mut bank, pair(text), indent == column) {
-                    set(bank, key, value);
+                let Some(bank) = &mut bank else { continue };
+                if *column.get_or_insert(indent) != indent {
+                    continue;
+                }
+                let mut rest = after(&line, own);
+                if own.starts_with('{') {
+                    token(&mut rest);
+                    flow_map(&mut rest, &mut |k, v| set(bank, k, v));
+                } else if let Some((key, value)) = pair(own) {
+                    set(bank, key, after(&line, value));
                 }
             }
             if let Some([color, suffix]) = bank {
                 each(color, suffix);
             }
         }
-        None => {}
+        Value::Empty => {}
     }
 }
 
@@ -305,7 +430,7 @@ mod tests {
 
     fn all(source: &str) -> Vec<String> {
         let mut out = Vec::new();
-        list::<64>(source, "speakers", |s| out.push(s.as_str().to_string()));
+        list::<64>(source, "speakers", |s| out.push(s.map_or("?".into(), |s| s.as_str().to_string())));
         out
     }
     fn banks(source: &str) -> Vec<(String, String)> {
@@ -322,6 +447,9 @@ mod tests {
             "speakers: [a/b, \"c d\"]\n",
             "speakers: [\n  a/b, # one\n  'c d',\n]\nnext: [z]\n",
             "'speakers':\n  - a/b\n  - c d",
+            "speakers:\n  -\n    a/b\n  - c\n    d\n",
+            "speakers:\n  [a/b, c\n  d]\n",
+            "x: 'one\n\nspeakers: [z]\n'\nspeakers: [z]\nspeakers: [a/b, c d]\n",
         ] {
             assert_eq!(all(source), ["a/b", "c d"], "{source}");
         }
@@ -334,14 +462,25 @@ mod tests {
 
     #[test]
     fn reads_scalars() {
-        let get = |s: &str| text::<16>(s, "vocoder").map(|v| v.as_str().to_string());
-        assert_eq!(get("vocoder: dsvocoder # x"), Some("dsvocoder".into()));
-        assert_eq!(get(r#"vocoder: "a\"\\\u3042\n""#), Some("a\"\\あ\n".into()));
-        assert_eq!(get("vocoder: 'it''s'"), Some("it's".into()));
-        assert_eq!(get("vocoder:\n  a: b"), None);
-        assert_eq!(get("vocoder: longer than sixteen bytes"), None);
-        assert_eq!(get(r#"vocoder: "\u30"#), Some(r#""\u30"#.into()));
-        assert_eq!(get(r#"vocoder: "\u30""#), None);
+        let get = |s: &str| text::<16>(s, "vocoder").map(|v| v.map(|v| v.as_str().to_string()));
+        let is = |s: &str, want: &str| assert_eq!(get(s), Ok(Some(want.to_string())), "{s}");
+        is("vocoder: dsvocoder # x", "dsvocoder");
+        is(r#"vocoder: "a\"\\\u3042\nb""#, "a\"\\あ\nb");
+        is(r#"vocoder: "\ud83d\ude00""#, "😀");
+        is("vocoder: 'it''s'", "it's");
+        is("vocoder: ' a '", "a");
+        is("vocoder:\n  a/b\nx: y", "a/b");
+        is("vocoder: >-\n  a\n  b: c\nx: y", "a b: c");
+        is("vocoder: |\n  a # no\n  b\nx: y", "a\nb");
+        is("vocoder: a\n  b\nx: y", "a b");
+        is("vocoder: 'a\nb: c'\nx: y", "a b: c");
+        is("x: 'a\nvocoder: no\n'\nvocoder: a\nvocoder: b", "b");
+        for none in ["vocoder:\n  a: b", "vocoder:", "vocoder: ''", "vocoder: [a]", "x: y", "vocoder:\n- a", ""] {
+            assert_eq!(get(none), Ok(None), "{none}");
+        }
+        for unclear in ["vocoder: longer than sixteen bytes", r#"vocoder: "\u30""#, r#"vocoder: "\ud83d""#, r#"vocoder: "\q""#] {
+            assert_eq!(get(unclear), Err(Unclear), "{unclear}");
+        }
     }
 
     #[test]
@@ -353,6 +492,7 @@ mod tests {
             "subbanks:\n  -\n    suffix: embeds/soft\n    color: '01: Soft'\n    more:\n      color: no\n  - color:\n    suffix: b\n",
             "subbanks: [{color: '01: Soft', more: {color: no}, suffix: embeds/soft},\n  {suffix: b, color: null}]\n",
             "subbanks:\n- {color: '01: Soft',\n   suffix: embeds/soft}\n- {suffix: b}\n",
+            "subbanks:\n-\n  {color: '01: Soft', suffix: embeds/soft}\n- suffix: >-\n    b\n",
         ] {
             assert_eq!(banks(source), want, "{source}");
         }
@@ -366,7 +506,7 @@ mod tests {
         for end in (0..=source.len()).filter(|i| source.is_char_boundary(*i)) {
             all(&source[..end]);
             banks(&source[..end]);
-            text::<8>(&source[..end], "speakers");
+            let _ = text::<8>(&source[..end], "speakers");
         }
     }
 }

@@ -8,11 +8,19 @@ pub const MOST_NAME: usize = 255;
 pub const MOST_SPEAKER: usize = 128;
 pub const MAX_SEED: u64 = 2_147_483_647;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug)]
 pub struct SmallStr<const N: usize> {
     bytes: [u8; N],
     len: usize,
 }
+
+/// What lies after the text does not count.
+impl<const N: usize> PartialEq for SmallStr<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+impl<const N: usize> Eq for SmallStr<N> {}
 
 impl<const N: usize> Default for SmallStr<N> {
     fn default() -> Self {
@@ -137,8 +145,8 @@ pub fn check_song_state(state: &[u8], say: &mut impl FnMut(&str, &str)) {
 
 pub fn decode_song_state(
     state: &[u8],
-    known_voicebank: Option<NamedFile>,
-    known_vocoder: Option<NamedFile>,
+    voicebanks: &[Option<NamedFile>],
+    vocoders: &[Option<NamedFile>],
 ) -> Result<SongState, i32> {
     let mut r = Reader::new(state);
     let mut map = r.map().ok_or(E_INVALID_ARGUMENT)?;
@@ -155,10 +163,8 @@ pub fn decode_song_state(
                     if name.is_empty() || name.len() > MOST_NAME {
                         return Err(E_INVALID_ARGUMENT);
                     }
-                    match known_voicebank {
-                        Some(f) if f.name().as_bytes() == name => next.voicebank = Some(f),
-                        _ => return Err(E_ASSET_UNAVAILABLE),
-                    }
+                    let known = voicebanks.iter().flatten().find(|f| f.name().as_bytes() == name);
+                    next.voicebank = Some(*known.ok_or(E_ASSET_UNAVAILABLE)?);
                 }
             }
             b"vocoder" => {
@@ -170,10 +176,8 @@ pub fn decode_song_state(
                     if name.is_empty() || name.len() > MOST_NAME {
                         return Err(E_INVALID_ARGUMENT);
                     }
-                    match known_vocoder {
-                        Some(f) if f.name().as_bytes() == name => next.vocoder = Some(f),
-                        _ => return Err(E_ASSET_UNAVAILABLE),
-                    }
+                    let known = vocoders.iter().flatten().find(|f| f.name().as_bytes() == name);
+                    next.vocoder = Some(*known.ok_or(E_ASSET_UNAVAILABLE)?);
                 }
             }
             b"speaker" => {

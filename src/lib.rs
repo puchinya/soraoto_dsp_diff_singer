@@ -85,9 +85,12 @@ struct DiffSinger {
     /// Only the instance for the screen looks into the files.
     editor: bool,
     song: SongState,
-    // Files most recently handed to the instance for each slot, and what is in them.
-    slot_voicebank: Option<SlotFile>,
-    slot_vocoder: Option<SlotFile>,
+    // Files most recently handed to the instance for each slot. A state that comes next may name them.
+    given_voicebank: Option<SlotFile>,
+    given_vocoder: Option<SlotFile>,
+    // Files that the song uses or used last, and what is in them.
+    used_voicebank: Option<SlotFile>,
+    used_vocoder: Option<SlotFile>,
     bank: Voicebank,
     vocoder: Health,
     // What the Host told about the status area. Without it there is nothing to draw.
@@ -109,8 +112,10 @@ impl DiffSinger {
             level: Change { value: 1.0, end: 1.0 },
             editor,
             song: SongState::default(),
-            slot_voicebank: None,
-            slot_vocoder: None,
+            given_voicebank: None,
+            given_vocoder: None,
+            used_voicebank: None,
+            used_vocoder: None,
             bank: Voicebank::default(),
             vocoder: Health::Unknown,
             language: Language::default(),
@@ -157,35 +162,39 @@ impl DiffSinger {
 
     /// Remembers the voicebank that the song uses next. The same content is not read twice.
     fn hold_voicebank(&mut self, next: SlotFile) {
-        if self.editor && (self.bank.health == Health::Unknown || self.slot_voicebank != Some(next)) {
+        if self.editor && (self.bank.health == Health::Unknown || self.used_voicebank != Some(next)) {
             match Asset::open(next.uri.as_str()) {
                 Ok(asset) => self.bank.inspect(&AssetReader(asset)),
                 Err(_) => self.bank = Voicebank::default(),
             }
         }
-        self.slot_voicebank = Some(next);
+        self.used_voicebank = Some(next);
     }
 
     fn hold_vocoder(&mut self, next: SlotFile) {
-        if self.editor && (self.vocoder == Health::Unknown || self.slot_vocoder != Some(next)) {
+        if self.editor && (self.vocoder == Health::Unknown || self.used_vocoder != Some(next)) {
             self.vocoder = Asset::open(next.uri.as_str()).map_or(Health::Unknown, |asset| inspect_vocoder(&AssetReader(asset)));
         }
-        self.slot_vocoder = Some(next);
+        self.used_vocoder = Some(next);
     }
 
     fn choose_voicebank(&mut self, next: SlotFile) {
         // The speakers of the song belong to the voicebank before.
-        if self.song.voicebank.is_none() || self.slot_voicebank != Some(next) {
+        if self.song.voicebank.is_none() || self.used_voicebank != Some(next) {
             self.song.speaker = None;
             self.song.speaker_b = None;
         }
         self.hold_voicebank(next);
+        // A file of the same name that was given before is out of date.
+        self.given_voicebank = Some(next);
         self.song.voicebank = Some(next.file);
         self.state_changed = true;
     }
 
     fn choose_vocoder(&mut self, next: SlotFile) {
         self.hold_vocoder(next);
+        // A file of the same name that was given before is out of date.
+        self.given_vocoder = Some(next);
         self.song.vocoder = Some(next.file);
         self.state_changed = true;
     }
@@ -244,8 +253,11 @@ impl DiffSinger {
         for (id, s) in (1..).zip(speakers) {
             each(id, s.label(), chosen == Some(s), true);
         }
+        if self.bank.no_colors && !speakers.is_empty() {
+            each(ITEM_NOTE, say("character.yaml を読めないため、色の名前を出せません", "character.yaml cannot be read, so there are no color names"), false, false);
+        }
         if self.bank.more && !speakers.is_empty() {
-            each(ITEM_NOTE, say("ほかの話者は、多すぎるため出せません", "There are more speakers than can be shown"), false, false);
+            each(ITEM_NOTE, say("ここに出せない話者が、ほかにもいます", "There are more speakers than can be shown here"), false, false);
         }
     }
 
@@ -347,7 +359,20 @@ impl Plugin for DiffSinger {
     }
 
     fn set_state(&mut self, _: Target, state: &[u8]) -> Result<(), i32> {
-        self.song = decode_song_state(state, self.slot_voicebank.map(|f| f.file), self.slot_vocoder.map(|f| f.file))?;
+        let voicebanks = [self.given_voicebank, self.used_voicebank];
+        let vocoders = [self.given_vocoder, self.used_vocoder];
+        let names = |all: &[Option<SlotFile>; 2]| all.map(|f| f.map(|f| f.file));
+        let song = decode_song_state(state, &names(&voicebanks), &names(&vocoders))?;
+        let held = |all: [Option<SlotFile>; 2], used: Option<NamedFile>| all.into_iter().flatten().find(|f| Some(f.file) == used);
+        if let Some(file) = held(voicebanks, song.voicebank) {
+            self.hold_voicebank(file);
+        }
+        if let Some(file) = held(vocoders, song.vocoder) {
+            self.hold_vocoder(file);
+        }
+        self.song = song;
+        // A menu that is still open was about the state before.
+        self.menu = None;
         Ok(())
     }
 
@@ -359,8 +384,8 @@ impl Plugin for DiffSinger {
         let file = NamedFile::new(name, size).ok_or(E_INVALID_ARGUMENT)?;
         let file = SlotFile { file, uri: SmallStr::from_str(uri).unwrap_or_default() };
         match slot {
-            SLOT_VOICEBANKS => self.hold_voicebank(file),
-            SLOT_VOCODERS => self.hold_vocoder(file),
+            SLOT_VOICEBANKS => self.given_voicebank = Some(file),
+            SLOT_VOCODERS => self.given_vocoder = Some(file),
             _ => return Err(E_INVALID_ARGUMENT),
         }
         Ok(())

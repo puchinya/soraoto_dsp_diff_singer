@@ -74,6 +74,8 @@ fn finds_a_vocoder_as_the_renderer_does() {
         ("", &["vocoder.onnx"]),
         ("vocoder: nets/hifi", &["nets/hifi/vocoder.yaml", "nets/hifi/x.onnx"]),
         ("vocoder: nets/hifi", &["nets/hifi/x.onnx"]),
+        ("vocoder:\n  nets/hifi", &["nets/hifi/x.onnx"]),
+        ("vocoder: 'nets/hifi '", &["nets/hifi/x.onnx"]),
         ("vocoder: .\\nets\\v.onnx", &["nets/v.onnx"]),
         ("vocoder: nets/v.yaml", &["nets/v.yaml", "nets/net.onnx"]),
     ] {
@@ -85,6 +87,7 @@ fn finds_a_vocoder_as_the_renderer_does() {
         ("", &["vocoder.yaml", "other.onnx"]),
         ("", &["dsvocoder/vocoder.yaml", "dspitch/pitch.onnx"]),
         ("", &["nets/vocoder.onnx"]),
+        ("vocoder:\n  nets/hifi", &["nets/other/x.onnx"]),
     ] {
         assert!(!has(config, more), "{config} {more:?}");
     }
@@ -130,10 +133,74 @@ fn finds_files_in_a_long_directory() {
 }
 
 #[test]
+fn reads_names_in_other_encodings() {
+    // The bytes of a folder name from a computer with CP932.
+    let (bad, good) = (*b"\x89\xcc\x8e\xe8", "abcd");
+    let files: [(&str, &[u8]); 3] = [("abcd/dsconfig.yaml", b"# \x89\xcc\nspeakers: [a, b\xff]\n"), ("abcd/acoustic.onnx", b"x"), ("abcd/vocoder.onnx", b"x")];
+    let mut zip = zip_of(&files, true, b"");
+    while let Some(at) = zip.windows(4).position(|w| w == good.as_bytes()) {
+        zip[at..at + 4].copy_from_slice(&bad);
+    }
+    let mut bank = Voicebank::default();
+    bank.inspect(&zip.as_slice());
+    assert_eq!((bank.health, bank.vocoder, labels(&bank)), (Health::Good, true, vec!["a", "b\u{fffd}"]));
+}
+
+#[test]
+fn the_last_file_of_a_path_counts() {
+    let twice = [("dsconfig.yaml", &b"acoustic: no.onnx"[..]), ("dsconfig.yaml", b"acoustic: \xc3\x89.onnx"), ("\u{e9}.onnx", b"x")];
+    assert_eq!(bank_of(&twice).health, Health::Good);
+}
+
+#[test]
+fn colors_follow_their_first_subbank() {
+    let config = ("dsconfig.yaml", &b"speakers: [a, b, c]"[..]);
+    let colors = |text: &str| {
+        let bank = bank_of(&[config, ("acoustic.onnx", b"x"), ("character.yaml", text.as_bytes())]);
+        bank.speakers().iter().map(|s| format!("{}={}", s.color.as_str(), s.name.as_str())).collect::<Vec<_>>()
+    };
+    assert_eq!(colors("subbanks: [{color: Dark, suffix: a}, {color: bright, suffix: b}]"), ["bright=b", "Dark=a", "=c"]);
+    assert_eq!(colors("subbanks: [{color: P, suffix: no}, {color: P, suffix: b}]"), ["=a", "=b", "=c"]);
+    assert_eq!(colors("subbanks: [{color: P, suffix: b}, {color: Q, suffix: b}, {color: P, suffix: a}]"), ["P / Q=b", "=a", "=c"]);
+    let long = bank_of(&[config, ("acoustic.onnx", b"x"), ("character.yaml", &[b'#'; 20_000])]);
+    assert!(long.no_colors && long.health == Health::Good);
+}
+
+#[test]
+fn a_refused_state_changes_nothing() {
+    let mut p = with_bank(bank_of(&[CONFIG, MODEL]));
+    let song = encoded(|w| p.write_state(Target::Song, w));
+    run(&mut p, CMD_CHOOSE_SPEAKER, &[]).unwrap();
+    p.set_slot_file("voicebanks", "other.zip", 1, "asset://other").unwrap();
+    assert!(p.set_state(Target::Song, b"\xa1").is_err());
+    assert_eq!((p.song.voicebank.unwrap().name(), p.bank.speakers().len()), ("S.zip", 3));
+    // The Host does not hand over again what it gave before.
+    p.set_state(Target::Song, &song).unwrap();
+    assert_eq!(p.used_voicebank.unwrap().file.name(), "S.zip");
+    choose(&mut p, Some(1));
+    assert!(!p.state_changed, "the menu belongs to the state before");
+}
+
+#[test]
+fn a_chosen_file_replaces_one_of_the_same_name() {
+    let mut p = DiffSinger::create(false);
+    p.set_slot_file("voicebanks", "S.zip", 100, "asset://old").unwrap();
+    run(&mut p, CMD_CHOOSE_VOICEBANK, &["S.zip"]).unwrap();
+    let song = encoded(|w| p.write_state(Target::Song, w));
+    p.set_state(Target::Song, &song).unwrap();
+    assert_eq!(p.used_voicebank.unwrap().uri.as_str(), "asset://S.zip");
+}
+
+#[test]
 fn many_speakers_are_cut() {
     let config = (0..70).fold("speakers:\n".to_string(), |s, i| s + &format!("- s{i}\n"));
     let bank = bank_of(&[("dsconfig.yaml", config.as_bytes()), ("acoustic.onnx", b"x")]);
     assert_eq!((bank.speakers().len(), bank.more), (voicebank::MAX_SPEAKERS, true));
+    // One that is not listed may still be there.
+    let mut p = with_bank(bank);
+    p.song.speaker = SmallStr::from_str("s69");
+    open(&mut p, "ja");
+    assert!(!said(&p).iter().any(|s| s.contains("この音源にいません")));
 }
 
 #[test]
@@ -285,8 +352,8 @@ fn song_state_roundtrips_and_validates() {
     let mut problems = 0;
     check_song_state(&bytes, &mut |_, _| problems += 1);
     assert_eq!(problems, 0);
-    assert_eq!(decode_song_state(&bytes, Some(vb), Some(voc)).unwrap(), state);
-    assert_eq!(decode_song_state(&bytes, None, Some(voc)), Err(E_ASSET_UNAVAILABLE));
+    assert_eq!(decode_song_state(&bytes, &[None, Some(vb)], &[Some(voc)]).unwrap(), state);
+    assert_eq!(decode_song_state(&bytes, &[None], &[Some(voc)]), Err(E_ASSET_UNAVAILABLE));
 }
 
 #[test]
@@ -299,7 +366,7 @@ fn rejects_unknown_state_key() {
     let mut problems = Vec::new();
     check_song_state(&bytes, &mut |k, _| problems.push(k.to_string()));
     assert_eq!(problems, ["unknown"]);
-    assert_eq!(decode_song_state(&bytes, None, None), Err(E_INVALID_ARGUMENT));
+    assert_eq!(decode_song_state(&bytes, &[], &[]), Err(E_INVALID_ARGUMENT));
 }
 
 #[test]
