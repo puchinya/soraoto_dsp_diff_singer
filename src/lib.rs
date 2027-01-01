@@ -160,7 +160,7 @@ impl DiffSinger {
         Ok(())
     }
 
-    /// Remembers the voicebank that the song uses next. The same content is not read twice.
+    /// Remembers the voicebank that the song uses next. The same content is not read twice, unless it could not be read before.
     fn hold_voicebank(&mut self, next: SlotFile) {
         if self.editor && (self.bank.health == Health::Unknown || self.used_voicebank != Some(next)) {
             match Asset::open(next.uri.as_str()) {

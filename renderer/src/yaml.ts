@@ -8,6 +8,11 @@ interface Line {
   text: string;
 }
 
+/** A dash starts a list item only before a space or a tab, or alone. */
+function isItem(text: string): boolean {
+  return /^-(?:[ \t]|$)/.test(text);
+}
+
 /** A quote mark opens a quoted text only where a value starts, so the one in don't is a letter. */
 function opensQuote(text: string, i: number): boolean {
   return (text[i] === '"' || text[i] === "'") && (i === 0 || /[\s[{,:]/.test(text[i - 1]));
@@ -144,7 +149,7 @@ function joinValues(lines: Line[]): Line[] {
   const out: Line[] = [];
   for (let i = 0; i < lines.length; ) {
     let { indent, text } = lines[i++];
-    const dash = /^-\s+/.exec(text)?.[0].length ?? 0;
+    const dash = /^-[ \t]+/.exec(text)?.[0].length ?? 0;
     const body = text.slice(dash);
     const colon = /^[[{]/.test(body) ? -1 : findKeyColon(body);
     const start = dash + colon + 1;
@@ -187,14 +192,14 @@ export function parseYaml(source: string, asText = false): YamlValue {
     const first = lines[idx];
     if (!first || first.indent < minIndent) return null;
     const baseIndent = first.indent;
-    if (minIndent > 0 && !/^-(?:\s|$)/.test(first.text) && (/^[[{]/.test(first.text) || findKeyColon(first.text) < 0)) {
+    if (minIndent > 0 && !isItem(first.text) && (/^[[{]/.test(first.text) || findKeyColon(first.text) < 0)) {
       idx++;
       return parseScalar(first.text, asText); // a value below its key
     }
 
-    if (first.text === "-" || first.text.startsWith("- ")) {
+    if (isItem(first.text)) {
       const arr: YamlValue[] = [];
-      while (idx < lines.length && lines[idx].indent === baseIndent && (lines[idx].text === "-" || lines[idx].text.startsWith("- "))) {
+      while (idx < lines.length && lines[idx].indent === baseIndent && isItem(lines[idx].text)) {
         const rest = lines[idx].text.slice(1).trim();
         const keyIndent = baseIndent + lines[idx].text.length - rest.length;
         idx++;
@@ -209,7 +214,7 @@ export function parseYaml(source: string, asText = false): YamlValue {
             const vRaw = rest.slice(colon + 1).trim();
             // Without a value of its own, the key takes the lines below it, but not the next keys of the item.
             const next = lines[idx];
-            const nested = next && (next.indent > keyIndent || (next.indent === keyIndent && /^-(?:\s|$)/.test(next.text)));
+            const nested = next && (next.indent > keyIndent || (next.indent === keyIndent && isItem(next.text)));
             obj[k] = vRaw ? parseScalar(vRaw, asText) : nested ? parseBlock(keyIndent) : null;
             if (idx < lines.length && lines[idx].indent > baseIndent) {
               const extra = parseBlock(baseIndent + 1);
@@ -227,7 +232,7 @@ export function parseYaml(source: string, asText = false): YamlValue {
     const obj: Record<string, YamlValue> = {};
     while (idx < lines.length && lines[idx].indent === baseIndent) {
       const line = lines[idx];
-      if (line.text === "-" || line.text.startsWith("- ")) break;
+      if (isItem(line.text)) break;
       const colon = findKeyColon(line.text);
       if (colon < 0) {
         idx++;
@@ -240,7 +245,7 @@ export function parseYaml(source: string, asText = false): YamlValue {
         obj[key] = parseScalar(rest, asText);
       } else if (idx < lines.length && lines[idx].indent > baseIndent) {
         obj[key] = parseBlock(baseIndent + 1);
-      } else if (idx < lines.length && lines[idx].indent === baseIndent && (lines[idx].text === "-" || lines[idx].text.startsWith("- "))) {
+      } else if (idx < lines.length && lines[idx].indent === baseIndent && isItem(lines[idx].text)) {
         // YAML allows sequence items at the same indent as the mapping key.
         obj[key] = parseBlock(baseIndent);
       } else {

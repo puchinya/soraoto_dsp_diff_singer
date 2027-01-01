@@ -72,10 +72,9 @@ pub fn ends_with_ci(path: &[u8], end: &str) -> bool {
     path.len() >= end.len() && path[path.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
 }
 
-/// Small letters. Bytes that are no UTF-8 become U+FFFD, as in the renderer.
-fn lower(path: &[u8]) -> impl Iterator<Item = char> + '_ {
-    let chars = path.utf8_chunks().flat_map(|c| c.valid().chars().chain((!c.invalid().is_empty()).then_some('\u{fffd}')));
-    chars.flat_map(char::to_lowercase)
+/// Bytes that are no UTF-8 become U+FFFD, as in the renderer.
+pub fn chars(path: &[u8]) -> impl Iterator<Item = char> + '_ {
+    path.utf8_chunks().flat_map(|c| c.valid().chars().chain((!c.invalid().is_empty()).then_some('\u{fffd}')))
 }
 
 /// Turns `into[..len]` into text, with U+FFFD for what is no UTF-8. None when that does not fit.
@@ -219,15 +218,20 @@ impl<'r, R: RandomRead> Archive<'r, R> {
         found && read.is_ok()
     }
 
-    /// A file by its path. Letter case counts only where two paths differ by nothing else. The last one of a path counts.
-    pub fn find(&self, path: &str) -> Option<Entry> {
+    /// A file by its path, and the path that it has in the archive. Letter case counts only where two paths differ by
+    /// nothing else. The last one of a path counts.
+    pub fn find(&self, path: &str) -> Option<(Entry, Path)> {
+        let own = |p: &[u8]| {
+            let mut out = Path::empty();
+            chars(p).try_for_each(|c| out.push(c)).map(|()| out)
+        };
         let (mut exact, mut alike) = (None, None);
         self.each(|p, entry| {
             let p = &p[self.root..];
-            if p == path.as_bytes() {
-                exact = entry;
-            } else if exact.is_none() && lower(p).eq(lower(path.as_bytes())) {
-                alike = entry;
+            if chars(p).eq(path.chars()) {
+                exact = entry.zip(own(p));
+            } else if exact.is_none() && chars(p).flat_map(char::to_lowercase).eq(path.chars().flat_map(char::to_lowercase)) {
+                alike = entry.zip(own(p));
             }
             true
         })

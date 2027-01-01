@@ -167,6 +167,21 @@ fn colors_follow_their_first_subbank() {
 }
 
 #[test]
+fn many_subbanks_take_no_time() {
+    let bank = |text: String| bank_of(&[("dsconfig.yaml", b"speakers: [a]"), ("acoustic.onnx", b"x"), ("character.yaml", text.as_bytes())]);
+    let start = std::time::Instant::now();
+    for line in ["- \n", "- a\n", "- {}\n", "- color: a\n"] {
+        assert!(!bank(format!("subbanks:\n{}", line.repeat(16_000 / line.len()))).no_colors);
+    }
+    assert!(!bank(format!("subbanks: [{}]", "{},".repeat(5_000))).no_colors);
+    assert!(start.elapsed().as_secs() < 1);
+    let colors = |n: usize| bank(format!("subbanks: [{}]", (0..n).map(|i| format!("{{color: c{i}, suffix: a}},")).collect::<String>()));
+    assert!(!colors(512).no_colors);
+    let many = colors(513);
+    assert!(many.no_colors && many.speakers()[0].color.is_empty());
+}
+
+#[test]
 fn a_refused_state_changes_nothing() {
     let mut p = with_bank(bank_of(&[CONFIG, MODEL]));
     let song = encoded(|w| p.write_state(Target::Song, w));

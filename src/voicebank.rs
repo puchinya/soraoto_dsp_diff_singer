@@ -1,7 +1,7 @@
 //! What the editor tells about a voicebank and a vocoder before anything is rendered. The rules are those of
 //! `renderer/src/voicebank.ts`, so that a warning here means an error there.
 use crate::{
-    archive::{ends_with_ci, join, Archive, Entry, Fault, Path, RandomRead},
+    archive::{chars, ends_with_ci, join, Archive, Entry, Fault, Path, RandomRead},
     state::{SmallStr, MOST_SPEAKER},
     yaml,
 };
@@ -9,6 +9,8 @@ use crate::{
 pub const MAX_SPEAKERS: usize = 64;
 /// Room for the names of several colors.
 const MOST_COLOR: usize = 128;
+/// The most colors that are told apart.
+const MOST_COLORS: usize = 512;
 /// The longest configuration file that is read.
 const MOST_TEXT: usize = 16384;
 
@@ -56,7 +58,7 @@ pub struct Voicebank {
     pub vocoder: bool,
     /// There are more speakers than `speakers` holds.
     pub more: bool,
-    /// character.yaml is there, but could not be read.
+    /// character.yaml is there, but could not be read, or has too many colors.
     pub no_colors: bool,
     count: usize,
     speakers: [Speaker; MAX_SPEAKERS],
@@ -103,7 +105,8 @@ impl Voicebank {
     fn read(&mut self, reader: &impl RandomRead) -> Result<(), Health> {
         let archive = Archive::open(reader)?;
         let mut buffer = [0u8; MOST_TEXT];
-        let (folder, config) = ["", "dsmain"].iter().find_map(|f| Some((*f, archive.find(join(f, "dsconfig.yaml")?.as_str())?))).ok_or(Health::NoConfig)?;
+        let (config, path) = first_of(&archive, &["dsconfig.yaml", "dsmain/dsconfig.yaml"]).ok_or(Health::NoConfig)?;
+        let folder = folder_of(&path);
         let text = archive.text(config, &mut buffer).ok_or(Health::Unknown)?;
         yaml::list::<{ MOST_SPEAKER + 4 }>(text, "speakers", |name| {
             let name = name.ok().and_then(|mut name| {
@@ -122,36 +125,45 @@ impl Voicebank {
         });
         let model = yaml::text::<255>(text, "acoustic");
         let vocoder = yaml::text::<255>(text, "vocoder");
-        if let Some(entry) = archive.find("character.yaml") {
+        if let Some((entry, _)) = archive.find("character.yaml") {
             match archive.text(entry, &mut buffer) {
                 Some(text) => self.name_colors(text),
                 None => self.no_colors = true,
             }
         }
-        let named = model.ok().flatten().and_then(|m| resolve(&archive, folder, m.as_str()).map(|f| f.0));
+        let named = model.ok().flatten().and_then(|m| resolve(&archive, folder, m.as_str()));
         let usual = || first_of(&archive, &["acoustic.onnx", "files/acoustic.onnx", "dsmain/acoustic.onnx"]);
-        let model = named.or_else(usual).ok_or(if model.is_err() { Health::Unknown } else { Health::NoModel })?;
+        let (model, _) = named.or_else(usual).ok_or(if model.is_err() { Health::Unknown } else { Health::NoModel })?;
         self.vocoder = has_vocoder(&archive, folder, vocoder, model, &mut buffer)?;
         Ok(())
     }
 
     fn name_colors(&mut self, character: &str) {
-        let mut at = 0;
+        // Hashes of the colors so far.
+        let (mut seen, mut count) = ([0u64; MOST_COLORS], 0);
         yaml::subbanks::<MOST_COLOR>(character, |color, suffix| {
+            let hash = color.as_str().bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
             // OpenUtau takes the first subbank of a color.
-            let (mut before, mut again) = (0, false);
-            yaml::subbanks::<MOST_COLOR>(character, |c, _| {
-                again |= before < at && c == color;
-                before += 1;
-            });
-            at += 1;
-            let Some(i) = self.index(suffix.as_str()).filter(|_| !again && !color.is_empty()) else { return };
+            if color.is_empty() || self.no_colors || seen[..count].contains(&hash) {
+                return;
+            }
+            let Some(place) = seen.get_mut(count) else {
+                self.no_colors = true;
+                return;
+            };
+            *place = hash;
+            count += 1;
+            let Some(i) = self.index(suffix.as_str()) else { return };
             // The song keeps the speaker, so the colors of one speaker are one choice.
             let mut all = self.speakers[i].color;
             if (all.is_empty() || all.push_str(" / ").is_some()) && all.push_str(color.as_str()).is_some() {
                 self.speakers[i].color = all;
             }
         });
+        if self.no_colors {
+            self.speakers.iter_mut().for_each(|s| s.color = SmallStr::empty());
+            return;
+        }
         // OpenUtau sorts the colors. Speakers without one follow in the order of the file.
         for end in 1..self.count {
             for i in (1..=end).rev() {
@@ -171,23 +183,31 @@ fn order(a: &str, b: &str) -> core::cmp::Ordering {
     small(a).cmp(small(b)).then_with(|| b.cmp(a))
 }
 
-/// A file that a configuration in `folder` names, and its path.
-fn resolve<R: RandomRead>(archive: &Archive<R>, folder: &str, path: &str) -> Option<(Entry, Path)> {
-    [folder, ""].iter().find_map(|f| join(f, path).and_then(|p| Some((archive.find(p.as_str())?, p))))
+fn folder_of(path: &Path) -> &str {
+    path.as_str().rfind('/').map_or("", |n| &path.as_str()[..n])
 }
 
-fn first_of<R: RandomRead>(archive: &Archive<R>, paths: &[&str]) -> Option<Entry> {
+/// A file that a configuration in `folder` names.
+fn resolve<R: RandomRead>(archive: &Archive<R>, folder: &str, path: &str) -> Option<(Entry, Path)> {
+    [folder, ""].iter().find_map(|f| archive.find(join(f, path)?.as_str()))
+}
+
+fn first_of<R: RandomRead>(archive: &Archive<R>, paths: &[&str]) -> Option<(Entry, Path)> {
     paths.iter().find_map(|p| archive.find(p))
 }
 
+/// Whether there is a model in `folder`. Letter case counts, as in the renderer.
 fn model_in<R: RandomRead>(archive: &Archive<R>, folder: &str) -> bool {
-    archive.any(|p| p.strip_prefix(folder.as_bytes()).is_some_and(|p| p.starts_with(b"/")) && ends_with_ci(p, ".onnx"))
+    archive.any(|p| {
+        let mut own = chars(p);
+        folder.chars().chain(['/']).all(|c| own.next() == Some(c)) && ends_with_ci(p, ".onnx")
+    })
 }
 
 /// Whether a vocoder.yaml leads to a model.
 fn leads<R: RandomRead>(archive: &Archive<R>, root: &str, (entry, path): (Entry, Path), acoustic: Entry, buffer: &mut [u8]) -> Result<bool, Health> {
-    let folder = path.as_str().rfind('/').map_or("", |n| &path.as_str()[..n]);
-    let usual = |f: &str| join(folder, f).and_then(|p| archive.find(p.as_str())).is_some_and(|e| e != acoustic);
+    let folder = folder_of(&path);
+    let usual = |f: &str| join(folder, f).and_then(|p| archive.find(p.as_str())).is_some_and(|f| f.0 != acoustic);
     let other = || usual("model.onnx") || usual("vocoder.onnx") || !folder.is_empty() && folder != root && model_in(archive, folder);
     let named = archive.text(entry, buffer).ok_or(yaml::Unclear).and_then(|t| yaml::text::<255>(t, "model"));
     match named {

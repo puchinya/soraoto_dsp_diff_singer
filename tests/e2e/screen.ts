@@ -129,6 +129,12 @@ const cases: [what: string, files: Files][] = [
   ["a key inside a text", { ...PLAIN, "dsconfig.yaml": "note: 'one\n\nspeakers: [z]\n'\nspeakers: [a, b]\n" }],
   ["a key inside a block", { ...PLAIN, "dsconfig.yaml": "speakers: [a, b]\nnote: |\n  speakers: [z]\n" }],
   ["a list in brackets over lines", { ...PLAIN, "dsconfig.yaml": "speakers: [a, # one\n  'b c',\n]\n" }],
+  ["a list in a list", { ...PLAIN, "dsconfig.yaml": "speakers:\n-\n  - x\n  - y\n- b\n" }],
+  ["a tab after the dash", { ...PLAIN, "dsconfig.yaml": "speakers:\n-\ta\n-\tb\n" }],
+  ["letter case of dsvocoder", { ...bare, ...{ "DSVocoder/vocoder.yaml": "", "DSVocoder/net.onnx": "x" } }],
+  ["letter case of a folder with vocoder.yaml", { ...bare, "dsconfig.yaml": "vocoder: Nets\n", "nets/vocoder.yaml": "", "nets/n.onnx": "x" }],
+  ["letter case of a folder without vocoder.yaml", { ...bare, "dsconfig.yaml": "vocoder: Nets\n", "nets/n.onnx": "x" }],
+  ["letter case of dsmain", { "DSMAIN/dsconfig.yaml": "vocoder: v\n", "DSMAIN/acoustic.onnx": "x", "DSMAIN/v/n.onnx": "x", "phonemes.txt": "a\n" }],
 ];
 const compare = async (what: string, name: string) => {
   const loaded = await loadVoicebank(new Blob([bodies[name] as Uint8Array<ArrayBuffer>])).then((vb) => ({ names: vb.speakers.acoustic?.names ?? [] }), (e: Error) => e.message);
@@ -150,10 +156,13 @@ for (const [what, files] of cases) {
 bodies["case.zip"] = packZip([{ path: "V/dsconfig.yaml", bytes: text("acoustic: no.onnx\nspeakers: [z]\n") }, ...Object.entries({ ...voiceless, ...net, "dsconfig.yaml": "acoustic: net.onnx\nspeakers: [a]\n" }).map(([path, body]) => ({ path: `V/${path}`, bytes: text(body) }))]);
 await compare("a file twice", "case.zip");
 // A folder name and a comment from a computer with CP932
-const cp932 = packZip(Object.entries({ ...PLAIN, "dsconfig.yaml": "# abcd\nspeakers: [a, b]\n" }).map(([path, body]) => ({ path: `abcd/${path}`, bytes: text(body) })));
-for (let at; (at = cp932.indexOf("abcd")) >= 0; ) cp932.set([0x89, 0xcc, 0x8e, 0xe8], at);
-bodies["case.zip"] = cp932;
-await compare("CP932", "case.zip");
+const own = { ...bare, "dsconfig.yaml": "vocoder: abcd\n", "abcd/n.onnx": "x" };
+for (const files of [{ ...PLAIN, "dsconfig.yaml": "# abcd\nspeakers: [a, b]\n" }, own, { ...own, "abcd/vocoder.yaml": "" }]) {
+  const cp932 = packZip(Object.entries(files).map(([path, body]) => ({ path: `abcd/${path}`, bytes: text(body) })));
+  for (let at; (at = cp932.indexOf("abcd")) >= 0; ) cp932.set([0x89, 0xcc, 0x8e, 0xe8], at);
+  bodies["case.zip"] = cp932;
+  await compare("CP932", "case.zip");
+}
 
 if (real !== null) {
   const r = start();

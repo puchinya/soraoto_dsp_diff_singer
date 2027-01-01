@@ -346,7 +346,7 @@ pub fn list<const N: usize>(source: &str, name: &str, mut each: impl FnMut(Resul
             // After a dash alone, the value is on the next line.
             let mut alone = false;
             for line in all.take_while(|l| in_list(&first, l)) {
-                let own = if line.indent == first.indent { item(line.text) } else { Some(line.text).filter(|_| alone) };
+                let own = if line.indent == first.indent { item(line.text) } else { Some(line.text).filter(|t| alone && item(t).is_none()) };
                 alone = own == Some("");
                 if let Some(own) = own.filter(|t| !t.is_empty() && !t.starts_with(['[', '{']) && pair(t).is_none()) {
                     give(after(&line, own));
@@ -391,6 +391,8 @@ pub fn subbanks<const N: usize>(source: &str, mut each: impl FnMut(SmallStr<N>, 
             let mut bank = None;
             // Where the keys of the item stand. After a dash alone, the next line tells.
             let mut column = None;
+            // A key whose value may be on the next line.
+            let mut open = None;
             for line in all.take_while(|l| in_list(&first, l)) {
                 let (mut own, mut indent) = (line.text, line.indent);
                 if let Some(text) = item(own).filter(|_| indent == first.indent) {
@@ -405,6 +407,9 @@ pub fn subbanks<const N: usize>(source: &str, mut each: impl FnMut(SmallStr<N>, 
                     }
                 }
                 let Some(bank) = &mut bank else { continue };
+                if let Some(key) = open.take().filter(|_| column.is_some_and(|c| indent > c) && item(own).is_none() && pair(own).is_none()) {
+                    set(bank, key, line.whole);
+                }
                 if *column.get_or_insert(indent) != indent {
                     continue;
                 }
@@ -414,6 +419,7 @@ pub fn subbanks<const N: usize>(source: &str, mut each: impl FnMut(SmallStr<N>, 
                     flow_map(&mut rest, &mut |k, v| set(bank, k, v));
                 } else if let Some((key, value)) = pair(own) {
                     set(bank, key, after(&line, value));
+                    open = Some(key).filter(|_| value.is_empty());
                 }
             }
             if let Some([color, suffix]) = bank {
@@ -493,6 +499,7 @@ mod tests {
             "subbanks: [{color: '01: Soft', more: {color: no}, suffix: embeds/soft},\n  {suffix: b, color: null}]\n",
             "subbanks:\n- {color: '01: Soft',\n   suffix: embeds/soft}\n- {suffix: b}\n",
             "subbanks:\n-\n  {color: '01: Soft', suffix: embeds/soft}\n- suffix: >-\n    b\n",
+            "subbanks:\n- color:\n    '01: Soft'\n  suffix:\n    embeds/soft\n- color:\n  suffix:\n   b\n",
         ] {
             assert_eq!(banks(source), want, "{source}");
         }
