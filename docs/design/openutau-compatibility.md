@@ -25,6 +25,7 @@
 | モジュール間フレームレート差 | `dsdur` / `dspitch` / `dsvariance` / `acoustic` の `sample_rate` / `hop_size` が異なるとき `ResamplePaddedCurve` で head / body / tail を個別リサンプリング | `renderer/src/voicebank.ts`, `renderer/src/pipeline/curves.ts`, `renderer/src/pipeline/synth.ts` |
 | 話者ブレンド | `speaker` と `speaker_b` の埋め込みを `speaker_mix` レーンでフレーム単位に凸結合 | `src/state.rs`, `src/lib.rs`, `renderer/src/pipeline/synth.ts` |
 | 音素 ID と言語 ID | モデルごとに自分の音素表と `languages.json` を使用。`phonemes.txt` は行番号を ID とし、接頭辞のない音素の言語 ID は `0`。表にない音素はエラー | `renderer/src/voicebank.ts` |
+| 話者の選択肢の名前 | `character.yaml` の `subbanks` の `color` を名前順に出す。`suffix` で `speakers` と照合する（`getSpeakerIndexBySuffix`） | `src/voicebank.rs`, `src/lib.rs` |
 | 既定の話者 | `dsdur` は最初のサブバンク（`GetSpeakerAtIndex`）、ほかのモデルは色の名前順で最初の色のサブバンク（`PhraseSource`、`CLR` = 0）。`suffix` を `speakers` の全体または末尾のパスと照合し、一致しなければ先頭（`getSpeakerIndexBySuffix` 準拠）。埋め込みの欠落はエラー | `renderer/src/voicebank.ts`, `renderer/src/pipeline/speakers.ts` |
 | 同梱ボコーダの優先順 | `dsvocoder/vocoder.yaml`、`dsconfig.yaml` の `vocoder` の順（`DiffSingerSinger.getVocoder` 準拠） | `renderer/src/voicebank.ts` |
 | 多言語辞書・特殊記法 | 言語別の辞書があればそれだけ、なければ `dsdict.yaml` だけをオンデマンドで読込（`LoadG2p` 準拠）、文字種・BCP-47 タグ自動判定、`AP` / `br` / `SP` / 直接音素入力 | `renderer/src/voicebank.ts`, `renderer/src/phonemizer/index.ts` |

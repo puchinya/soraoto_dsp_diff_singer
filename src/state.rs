@@ -41,6 +41,27 @@ impl<const N: usize> SmallStr<N> {
         Self::from_str(s)
     }
 
+    /// None, with nothing changed, when it does not fit.
+    pub fn push(&mut self, c: char) -> Option<()> {
+        let end = self.len + c.len_utf8();
+        c.encode_utf8(self.bytes.get_mut(self.len..end)?);
+        self.len = end;
+        Some(())
+    }
+
+    pub fn push_str(&mut self, s: &str) -> Option<()> {
+        s.chars().try_for_each(|c| self.push(c))
+    }
+
+    /// `len` is where a character starts.
+    pub fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
     }

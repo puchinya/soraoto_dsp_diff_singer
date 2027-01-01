@@ -28,6 +28,24 @@
    "source": "LICENSE"
   },
   {
+   "name": "miniz_oxide",
+   "version": "0.9.1",
+   "copyright": "Copyright 2013-2014 RAD Game Tools and Valve Software, 2010-2014 Rich Geldreich and Tenacious Software LLC, (c) 2017 Frommi, 2017-2024 oyvindln",
+   "license": "MIT",
+   "url": "https://github.com/Frommi/miniz_oxide",
+   "note": "Inflates the configuration files of voicebanks in plugin.wasm.",
+   "source": "licenses/miniz_oxide.txt"
+  },
+  {
+   "name": "adler2",
+   "version": "2.0.1",
+   "copyright": "Copyright (C) Jonas Schievink <jonasschievink@gmail.com>",
+   "license": "0BSD",
+   "url": "https://github.com/oyvindln/adler2",
+   "note": "Checksum used by miniz_oxide.",
+   "source": "licenses/adler2.txt"
+  },
+  {
    "name": "ONNX Runtime Web",
    "version": "1.31.1",
    "copyright": "Copyright (c) Microsoft Corporation",
@@ -710,7 +728,7 @@
   {
    "id": "voicebanks",
    "name": "Voicebanks",
-   "description": "OpenUtau DiffSinger voicebank archive (.zip or .ouvb).",
+   "description": "",
    "extensions": [
     "zip",
     "ouvb"
@@ -723,7 +741,7 @@
   {
    "id": "vocoders",
    "name": "Vocoders",
-   "description": "Optional external NSF-HiFiGAN vocoder (.zip, .oudep, or .onnx) when the voicebank does not bundle one.",
+   "description": "",
    "extensions": [
     "zip",
     "oudep",
@@ -752,13 +770,8 @@
   {
    "id": "choose_speaker",
    "name": "Choose speaker",
-   "description": "Inspects the selected voicebank and lets you pick a speaker.",
-   "parameters": [
-    {
-     "name": "voicebanks",
-     "type": "files"
-    }
-   ],
+   "description": "Opens a menu of the speakers of the selected voicebank, by voice color name where character.yaml has one.",
+   "parameters": [],
    "result": "none",
    "timeout_ms": 5000
   },
@@ -776,30 +789,44 @@
    "timeout_ms": 5000
   },
   {
-   "id": "inspect_voicebank",
-   "name": "Inspect voicebank",
-   "description": "Lists metadata of the voicebanks registered in the voicebanks slot.",
-   "parameters": [
-    {
-     "name": "voicebanks",
-     "type": "files"
-    }
-   ],
-   "result": "choices",
+   "id": "choose_speaker_b",
+   "name": "Choose blend speaker",
+   "description": "Opens a menu of the speakers that speaker_mix can blend in.",
+   "parameters": [],
+   "result": "none",
    "timeout_ms": 5000
   },
   {
-   "id": "choose_speaker_b",
-   "name": "Choose blend speaker",
-   "description": "Selects an optional secondary speaker to blend with speaker_mix.",
-   "parameters": [
-    {
-     "name": "voicebanks",
-     "type": "files"
-    }
-   ],
+   "id": "next_take",
+   "name": "Next take",
+   "description": "Adds 1 to seed in the song state, so that the models sing the same notes in another way.",
+   "parameters": [],
    "result": "none",
    "timeout_ms": 5000
+  },
+  {
+   "id": "previous_take",
+   "name": "Previous take",
+   "description": "Takes 1 from seed in the song state.",
+   "parameters": [],
+   "result": "none",
+   "timeout_ms": 5000
+  },
+  {
+   "id": "reset_take",
+   "name": "Reset take",
+   "description": "Puts seed in the song state back to its default.",
+   "parameters": [],
+   "result": "none",
+   "timeout_ms": 5000
+  }
+ ],
+ "canvases": [
+  {
+   "id": "status",
+   "description": "Shows the voicebank, speakers, vocoder and seed in use, and what is missing.",
+   "parameters": [],
+   "queues": []
   }
  ]
 }

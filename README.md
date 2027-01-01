@@ -24,7 +24,7 @@
 
 ## 使い方
 
-1. プラグインの画面で「音源 (.zip / .ouvb)」の枠に音源を追加し、「音源を選ぶ」を押します。
+1. プラグインの画面の「音源を追加」で音源を選びます。すでに音源があるときは「音源を選ぶ」を押します。
 2. 音源にボコーダが同梱されていない場合は、「外部ボコーダ」の枠にボコーダを追加して選択します。
 3. トラックに歌詞（`Vocal.lyrics { ... }`）を書いて再生します。
 
@@ -80,6 +80,7 @@ python3 ../soraoto_dsl/tools/soraoto-abi/soraoto_abi_check.py dist/diff-singer.s
 
 # WebGPU のブラウザ試験（ビルド後に実行。Playwright の Chromium が必要）
 (cd renderer && npx playwright install chromium)
+npm run test:screen --prefix renderer
 npm run test:webgpu --prefix renderer
 ```
 

@@ -1,4 +1,6 @@
 /** A voicebank with two of the smallest ONNX models, for tests in a browser. */
+import { deflateRawSync } from "node:zlib";
+
 // Minimal ONNX protobuf encoder (IR v8, opset 17) so we can run REAL ONNX models on WebGPU EP with zero external downloads.
 function varint(n: number | bigint): Uint8Array {
   let v = BigInt(n);
@@ -69,7 +71,8 @@ function crc32(bytes: Uint8Array): number {
   }
   return ~c >>> 0;
 }
-function packStoredZip(entries: { path: string; bytes: Uint8Array }[]): Buffer {
+/** `deflated` compresses every file, as the archives that people share do. */
+export function packZip(entries: { path: string; bytes: Uint8Array }[], deflated = false): Buffer {
   const parts: Uint8Array[] = [];
   const cd: Uint8Array[] = [];
   const u16 = (...v: number[]) => v.flatMap((n) => [n & 255, n >>> 8]);
@@ -77,10 +80,11 @@ function packStoredZip(entries: { path: string; bytes: Uint8Array }[]): Buffer {
   let at = 0;
   for (const e of entries) {
     const name = new TextEncoder().encode(e.path);
-    const head = [...u16(20, 0x800, 0, 0, 0x21), ...u32(crc32(e.bytes), e.bytes.length, e.bytes.length), ...u16(name.length, 0)];
-    parts.push(Uint8Array.from([...u32(0x04034b50), ...head]), name, e.bytes);
+    const body = deflated ? deflateRawSync(e.bytes) : e.bytes;
+    const head = [...u16(20, 0x800, deflated ? 8 : 0, 0, 0x21), ...u32(crc32(e.bytes), body.length, e.bytes.length), ...u16(name.length, 0)];
+    parts.push(Uint8Array.from([...u32(0x04034b50), ...head]), name, body);
     cd.push(Uint8Array.from([...u32(0x02014b50), ...u16(20), ...head, ...u16(0, 0, 0), ...u32(0, at)]), name);
-    at += 30 + name.length + e.bytes.length;
+    at += 30 + name.length + body.length;
   }
   const cdSize = cd.reduce((n, b) => n + b.length, 0);
   return Buffer.concat([
@@ -90,7 +94,7 @@ function packStoredZip(entries: { path: string; bytes: Uint8Array }[]): Buffer {
   ]);
 }
 
-export const voicebankZip = packStoredZip([
+export const voicebankZip = packZip([
   { path: "mini/dsconfig.yaml", bytes: new TextEncoder().encode("sample_rate: 44100\nhop_size: 512\nnum_mel_bins: 128\nacoustic: acoustic.onnx\n") },
   { path: "mini/phonemes.txt", bytes: new TextEncoder().encode("SP\nAP\na\ni\nu\ne\no\ns\n") },
   { path: "mini/acoustic.onnx", bytes: acousticOnnx },

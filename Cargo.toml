@@ -8,6 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+miniz_oxide = { version = "0.9.1", default-features = false }
 soraoto-dsp = { path = "../soraoto_dsl/engine/crates/soraoto-dsp" }
 soraoto-plugin-sdk = { path = "../soraoto_dsl/engine/crates/soraoto-plugin-sdk" }
 
