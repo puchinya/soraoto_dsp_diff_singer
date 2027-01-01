@@ -11,7 +11,7 @@
 
 | 項目 | 値 |
 |---|---|
-| Plugin ID | `net.puchinya.soraoto.diff-singer` |
+| Plugin ID | `soraoto.dsp.diff-singer` |
 | 表示名 | `DiffSinger` |
 | 種類 (`kinds`) | `["instrument"]` |
 | パッケージ形式 | `.soraotoplug`（§22.1 ZIP コンテナ） |
