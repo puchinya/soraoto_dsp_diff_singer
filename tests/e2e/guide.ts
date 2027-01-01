@@ -1,9 +1,10 @@
 /** Checks archive/docs/guide.md, which people and AI read to write songs, against descriptor.json and the compiler of soraoto:
  *  - its tables have every parameter, state key and command, with the same ranges
+ *  - its errors, buttons and kinds of files are the ones of the plugin
  *  - its examples are songs without mistakes, whose states the plugin accepts
  *  - the AI tools of the web player read all of it from dist/plugin.wasm, and choose files the way it tells */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogEntry } from "../../../soraoto_dsl/engine/compiler/catalog.ts";
@@ -43,9 +44,42 @@ assert.deepEqual(
 assert.deepEqual(table("`state` のキー").map((r) => code(r[0])).sort(), entry.schema!.song.map((f) => f.path).sort());
 assert.deepEqual(table("コマンド").map((r) => code(r[0])).sort(), entry.commands!.map((c) => c.id).sort());
 
-// Every name in code that looks like one of the plugin is one.
-const names = new Set([...entry.parameters.map((p) => p.path), ...entry.schema!.song.map((f) => f.path), ...entry.commands!.map((c) => c.id), "pitch_curve", "phoneme_offsets"]);
-for (const [, name] of guide.matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)) assert(names.has(name), `${name} is not known`);
+// What a parameter needs to do something is known only to the code, so the list here is the one to keep right (docs/specs §4, §6.1).
+const NEEDS: Record<string, string> = {
+  ...Object.fromEntries(["level", "steps", "language", "seed"].map((p) => [p, "すべて"])),
+  ...Object.fromEntries(["gender", "velocity", "breathiness", "tension", "energy", "voicing", "depth", "pitch_steps", "variance_steps", "pitch_expr"].map((p) => [p, "音源による"])),
+  tone_shift: "ボコーダによる",
+  speaker_mix: "話者が 2 人以上",
+};
+assert.deepEqual(Object.fromEntries(table("名前").map((r) => [code(r[0]), r[3]])), NEEDS);
+
+// Every name in code is one of the plugin or of the language.
+const names = new Set([
+  ...entry.parameters.flatMap((p) => [p.path, ...(p.values ?? [])]), ...entry.schema!.song.map((f) => f.path), ...entry.commands!.map((c) => c.id), ...entry.slots!.map((s) => s.id),
+  ...["state", "slots", "language", "pitch_curve", "phoneme_offsets"], // soraotoDSL
+  ...["speakers", "color"], // files of a voicebank
+  ...["read_plugin_guide", "topic", "commands"], // tools of an AI
+]);
+for (const [, name] of guide.matchAll(/`([a-z]+(?:_[a-z]+)*)`/g)) assert(names.has(name), `${name} is not known`);
+
+// Values to try are in the range of the parameter that they stand beside.
+for (const [wish, change] of table("したいこと")) for (const p of entry.parameters) {
+  if (change.includes(`\`${p.path}\``)) for (const [, v] of change.matchAll(/`(-?[\d.]+)`/g)) assert(Number(v) >= p.min && Number(v) <= p.max, `${wish}: ${v}`);
+}
+
+// Errors are in the code, apart from what stands for "…".
+const sources = readdirSync(path.join(root, "renderer/src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")).map((f) => readFileSync(path.join(root, "renderer/src", f), "utf8")).join("\n");
+const errors = table("症状かエラー").flatMap((r) => [...r[0].matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+assert(errors.length >= 6);
+for (const e of errors) for (const part of e.split("…")) assert(sources.includes(part), `no error says ${part}`);
+
+// Words in 「」 are on the screen, or in the guide itself.
+const words = readFileSync(path.join(root, "archive/ui/main.soraotoui"), "utf8").split("    en {")[0];
+const own = new Set(["は", "へ", "音源による", "ボコーダによる", "オートメーション", "できる", "AI がコマンドで選ぶ"]);
+for (const [, w] of guide.matchAll(/「([^」]+)」/g)) assert(own.has(w) || words.includes(`: "${w}"`) || words.includes(`: "${w} (`), `「${w}」 is not on the screen`);
+
+const kinds = (what: string) => [...guide.match(new RegExp(`${what}（([^）]*)）`))![1].matchAll(/`\.(\w+)`/g)].map((m) => m[1]);
+assert.deepEqual([kinds("- 音源"), kinds("外部ボコーダ")], entry.slots!.map((s) => s.extensions));
 
 const MODULE = `./Plugins/${d.id}.soraotoplug`;
 const examples = [...guide.matchAll(/^```soraoto\n([^]*?)^```$/gm)].map((m) => m[1]);
@@ -54,11 +88,11 @@ for (const text of examples) {
   const { song, diagnostics } = compile(/^section/m.test(text) ? text : `${text}\nsection A 1 { }`, { catalog: {}, plugin: (uri) => (uri.endsWith(MODULE.slice(2)) ? entry : undefined) });
   assert.deepEqual(diagnostics, [], text);
   const sound = song.channels.find((c) => c.name === "Vocal")!.sound!;
-  for (const key of Object.keys(sound.state ?? {})) assert(entry.schema!.song.some((f) => f.path === key), key);
+  for (const key of Object.keys(sound.state ?? {})) assert(entry.schema!.song.some((f) => f.path === key) && typeof sound.state![key] === "string", key);
 }
 // The short pieces in the text, in a song of their own
-const pieces = `import plugin DiffSinger from "${MODULE}"\ntrack Vocal { sound: DiffSinger  performance: vocal { language: "ja-JP" } }\nsection A 2 {\n  Vocal { @4 c4{ phoneme_offsets: [-30ms, 10ms] } d!0.8 e f | c4:4 | }\n  Vocal.lyrics { "今日{きょう} は{わ} へ{え} _ ら" }\n  Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }\n}`;
-for (const piece of ["今日{きょう}", "は{わ}", "へ{え}", "{ phoneme_offsets: [-30ms, 10ms] }", "!0.8", "Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }"]) assert(guide.includes(piece) && pieces.includes(piece), piece);
+const pieces = `import plugin DiffSinger from "${MODULE}"\ntrack Vocal { sound: DiffSinger  performance: vocal { language: "ja-JP" } }\nsection A 2 {\n  Vocal { @4 c4{ phoneme_offsets: [-30ms, 10ms] } d!0.8 e!0.5 f{ pitch_curve: curve { 0st -> 0.6st } } | c4 d e f | }\n  Vocal.lyrics { "今日{きょう} は{わ} へ{え} _ 今{きょ}{う} 你{ni} ら" }\n  Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }\n}`;
+for (const piece of ["今日{きょう}", "は{わ}", "へ{え}", "今{きょ}{う}", "你{ni}", "!0.5", "{ pitch_curve: curve { 0st -> 0.6st } }", "{ phoneme_offsets: [-30ms, 10ms] }", "!0.8", "Vocal.sound.breathiness { 0.0 -> 0.5 | ~ | }"]) assert(guide.includes(piece) && pieces.includes(piece), piece);
 assert.deepEqual(compile(pieces, { catalog: {}, plugin: () => entry }).diagnostics, []);
 
 // The AI tools, with the song of the guide open and files in the slots
@@ -110,4 +144,18 @@ assert.equal(await run("choose_vocoder", [["vocoders/vocoder.onnx"]]), false, "a
 assert.equal((await use("edit_song", { edits: [{ old_text: 'voicebank: "singer.zip"', new_text: 'voicebank: "singer.zip"\n      speaker: "embeds/soft"' }] })).changed, true);
 assert.equal(await run("choose_voicebank", [["voicebanks/other.zip"]]), true);
 assert(/voicebank: "other\.zip"/.test(song()) && !/speaker:/.test(song()), "another voicebank takes the speaker away");
+assert.match(song(), /vocoder: "vocoder\.onnx"/, "but not the vocoder");
+
+// Another voicebank or vocoder, after the vocoder before is taken away
+const forget = async () => {
+  for (const old of [/[ \t]*vocoder: "[^"]*"\n?/, /[ \t]*vocoders \{[^}]*\}\n?/]) assert.equal((await use("edit_song", { edits: [{ old_text: song().match(old)![0], new_text: "" }] })).changed, true);
+};
+await forget();
+assert.equal(await run("choose_vocoder", [["vocoders/vocoder.onnx"]]), false, "the voicebank has a vocoder");
+assert.equal(await run("choose_voicebank", [["voicebanks/singer.zip"]]), true);
+await put(1, "second.onnx", new Uint8Array(40).fill(9));
+assert.equal(await run("choose_vocoder", [["vocoders/vocoder.onnx"]]), true);
+await forget();
+assert.equal(await run("choose_vocoder", [["vocoders/second.onnx"]]), true);
+assert.match(song(), /vocoder: "second\.onnx"/);
 console.log("PASS guide:", Buffer.byteLength(guide), "bytes in", pages, "answers,", examples.length, "examples");
