@@ -3,7 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/puchinya/soraoto_dsp_diff_singer)](https://github.com/puchinya/soraoto_dsp_diff_singer/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[soraotoDSL](https://github.com/puchinya/soraoto_dsl) 向けの歌声合成プラグインです。ブラウザの WebGPU 上で、OpenUtau 形式の DiffSinger 音源を歌わせます。
+[Soraoto DSL](https://github.com/puchinya/soraoto_dsl) 向けの歌声合成プラグインです。ブラウザの WebGPU 上で、OpenUtau 形式の DiffSinger 音源を歌わせます。
 
 > [!NOTE]
 > DiffSinger および OpenUtau の公式製品ではありません。歌声モデルとボコーダの重みファイルは同梱していません。各自で用意し、それぞれの利用規約に従って使用してください。

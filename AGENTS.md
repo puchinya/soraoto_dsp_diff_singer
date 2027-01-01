@@ -6,10 +6,10 @@ Use `rtk` before shell commands. Use `rtk gh` for GitHub operations and `rtk git
 
 ## Scope and authority
 
-`soraoto_dsp_diff_singer` builds the WebGPU-based DiffSinger singing synthesis plugin (`.soraotoplug`) for [soraotoDSL](https://github.com/puchinya/soraoto_dsl).
+`soraoto_dsp_diff_singer` builds the WebGPU-based DiffSinger singing synthesis plugin (`.soraotoplug`) for [Soraoto DSL](https://github.com/puchinya/soraoto_dsl).
 
 - Start documentation lookup at [`docs/README.md`](docs/README.md).
-- [`docs/specs/diff-singer-spec.md`](docs/specs/diff-singer-spec.md) owns the normative product contract (WHAT) of this plugin. It cannot redefine the shared soraotoDSL language or Plugin ABI 1.0, which are owned by `soraoto_dsl` (`docs/specs/soraotoDSL/`).
+- [`docs/specs/diff-singer-spec.md`](docs/specs/diff-singer-spec.md) owns the normative product contract (WHAT) of this plugin. It cannot redefine the shared Soraoto DSL language or Plugin ABI 1.0, which are owned by `soraoto_dsl` (`docs/specs/soraotoDSL/`).
 - [`docs/design/diff-singer-design.md`](docs/design/diff-singer-design.md) owns the implementation architecture and engineering decisions (HOW).
 - Source code (`src/`, `renderer/src/`) is the implementation, and tests (`tests/`, Rust unit tests, `soraoto-abi-check.ts`) are executable evidence.
 
@@ -31,8 +31,8 @@ Follow the same terminology and Japanese wording rules as `soraoto_dsl`:
 
 ## Engineering rules
 
-- **Match OpenUtau:** Align behavior with upstream OpenUtau (`stakira/OpenUtau`, mainly `OpenUtau.Core/DiffSinger/`) as closely as possible. Before changing or proposing synthesis behavior, defaults, or error conditions, check the current upstream source instead of relying on memory. Deviate only where the soraotoDSL specification, Plugin ABI 1.0, or the WebGPU environment requires it, or where the user explicitly decides so, and record each deviation and its reason in [`docs/design/openutau-compatibility.md`](docs/design/openutau-compatibility.md).
-- **Report conflicts between soraoto and OpenUtau:** When OpenUtau behavior conflicts with a generic soraotoDSL feature (lyrics, melisma, dynamics, note expressions, language tags, `phoneme_offsets`, parameters and automation, phrase splitting, caching, and so on), do not resolve it silently. Before implementing, tell the user both behaviors, the spec sections or source files involved, and a recommended option. A normative soraotoDSL requirement (MUST / MUST NOT) always wins; otherwise wait for the user's decision. Record the outcome in [`docs/design/openutau-compatibility.md`](docs/design/openutau-compatibility.md).
+- **Match OpenUtau:** Align behavior with upstream OpenUtau (`stakira/OpenUtau`, mainly `OpenUtau.Core/DiffSinger/`) as closely as possible. Before changing or proposing synthesis behavior, defaults, or error conditions, check the current upstream source instead of relying on memory. Deviate only where the Soraoto DSL specification, Plugin ABI 1.0, or the WebGPU environment requires it, or where the user explicitly decides so, and record each deviation and its reason in [`docs/design/openutau-compatibility.md`](docs/design/openutau-compatibility.md).
+- **Report conflicts between Soraoto and OpenUtau:** When OpenUtau behavior conflicts with a generic Soraoto DSL feature (lyrics, melisma, dynamics, note expressions, language tags, `phoneme_offsets`, parameters and automation, phrase splitting, caching, and so on), do not resolve it silently. Before implementing, tell the user both behaviors, the spec sections or source files involved, and a recommended option. A normative Soraoto DSL requirement (MUST / MUST NOT) always wins; otherwise wait for the user's decision. Record the outcome in [`docs/design/openutau-compatibility.md`](docs/design/openutau-compatibility.md).
 - **Plugin ABI 1.0 compliance:** `plugin.wasm` must be a `no_std`, position-independent (`dylink.0`), `simd128` + `shared-memory` Core Wasm module that passes `soraoto-abi-check.ts` (static and dynamic checks).
 - **Renderer isolation (§31.16):** `/renderer/main.js` must be a single self-contained ES module with no external `import` statements and no network access. It loads packaged binaries only via `host.read()` and user files only via `host.file()`.
 - **WebGPU required:** The renderer assumes WebGPU (`navigator.gpu`). Do not add silent CPU inference fallback when WebGPU is unavailable; return an explicit, actionable error instead.

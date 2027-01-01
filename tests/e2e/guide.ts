@@ -57,7 +57,7 @@ assert.deepEqual(Object.fromEntries(table("名前").map((r) => [code(r[0]), r[3]
 // Every name in code is one of the plugin or of the language.
 const names = new Set([
   ...entry.parameters.flatMap((p) => [p.path, ...(p.values ?? [])]), ...entry.schema!.song.map((f) => f.path), ...entry.commands!.map((c) => c.id), ...entry.slots!.map((s) => s.id),
-  ...["state", "slots", "language", "pitch_curve", "phoneme_offsets"], // soraotoDSL
+  ...["state", "slots", "language", "pitch_curve", "phoneme_offsets"], // Soraoto DSL
   ...["speakers", "color"], // files of a voicebank
   ...["read_plugin_guide", "topic", "commands"], // tools of an AI
 ]);

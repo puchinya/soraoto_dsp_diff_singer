@@ -211,7 +211,7 @@ export function sameChord(a: RenderNote, b: RenderNote): boolean {
 function phonemizeForLanguage(text: string, lang: string, vb: LoadedVoicebank): string[] | null {
   const vocab = vb.vocabs.dur.phonemeToId;
 
-  // The host attaches a sign to the lyric before it (soraotoDSL §39.8.3).
+  // The host attaches a sign to the lyric before it (Soraoto DSL §39.8.3).
   const plain = stripPunctuation(text);
 
   // Explicit breath / silence tokens
